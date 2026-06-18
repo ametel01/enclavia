@@ -27,10 +27,10 @@ use tokio::net::{TcpListener, TcpStream, UnixListener, UnixStream};
 use std::sync::Arc;
 
 use enclavia_egress::{
-    forward_flow, AllowAll, AllowlistConfig, ForwardError, MockResolver, StaticAllowlistPolicy,
-    UdsTransport,
+    AllowAll, AllowlistConfig, ForwardError, MockResolver, StaticAllowlistPolicy, UdsTransport,
+    forward_flow,
 };
-use enclavia_protocol::egress::{read_open_frame, Open};
+use enclavia_protocol::egress::{Open, read_open_frame};
 
 /// Test-local stand-in for the closed-source `egress-host` relay. Reads one
 /// `Open` frame, dials the requested IPv4 destination, splices bytes. The
@@ -101,19 +101,15 @@ async fn forward_flow_round_trips_through_egress_host() {
 
     let transport = UdsTransport { path: uds };
     let policy = AllowAll;
-    let forwarder = tokio::spawn(async move {
-        forward_flow(dst, daemon_side, &transport, &policy).await
-    });
+    let forwarder =
+        tokio::spawn(async move { forward_flow(dst, daemon_side, &transport, &policy).await });
 
     let payload = b"hello enclavia egress";
     workload.write_all(payload).await.expect("write");
     workload.flush().await.expect("flush");
 
     let mut received = vec![0u8; payload.len()];
-    workload
-        .read_exact(&mut received)
-        .await
-        .expect("read echo");
+    workload.read_exact(&mut received).await.expect("read echo");
     assert_eq!(&received[..], payload);
 
     drop(workload);
@@ -145,9 +141,8 @@ async fn forward_flow_surfaces_destination_unreachable() {
 
     let transport = UdsTransport { path: uds };
     let policy = AllowAll;
-    let forwarder = tokio::spawn(async move {
-        forward_flow(dst, daemon_side, &transport, &policy).await
-    });
+    let forwarder =
+        tokio::spawn(async move { forward_flow(dst, daemon_side, &transport, &policy).await });
 
     let mut buf = [0u8; 16];
     let n = tokio::time::timeout(Duration::from_secs(2), workload.read(&mut buf))

@@ -73,9 +73,8 @@ impl Config {
     fn from_env() -> Self {
         let listen_path =
             PathBuf::from(std::env::var("LISTEN_PATH").expect("LISTEN_PATH env var required"));
-        let key_dir = PathBuf::from(
-            std::env::var("KEY_DIR").unwrap_or_else(|_| "/tmp/mock-kms-keys".into()),
-        );
+        let key_dir =
+            PathBuf::from(std::env::var("KEY_DIR").unwrap_or_else(|_| "/tmp/mock-kms-keys".into()));
         // Accept either the env var or a CLI flag. The flag is the
         // user-facing knob (matches the issue spec); the env var is what
         // process-compose / systemd units typically set.
@@ -83,7 +82,11 @@ impl Config {
             std::env::var("AUTO_CREATE_KEYS").ok().as_deref(),
             Some("0") | Some("false") | Some("no")
         );
-        Self { listen_path, key_dir, auto_create_keys }
+        Self {
+            listen_path,
+            key_dir,
+            auto_create_keys,
+        }
     }
 }
 
@@ -97,8 +100,7 @@ struct AppState {
 async fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info".into()),
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .init();
 
@@ -192,7 +194,11 @@ async fn handle(
     req: Request<Incoming>,
 ) -> Result<Response<Full<Bytes>>, std::convert::Infallible> {
     if req.method() != Method::POST {
-        return Ok(error_response(StatusCode::METHOD_NOT_ALLOWED, "MethodNotAllowed", ""));
+        return Ok(error_response(
+            StatusCode::METHOD_NOT_ALLOWED,
+            "MethodNotAllowed",
+            "",
+        ));
     }
 
     let target = req
@@ -349,10 +355,16 @@ fn parse_policy_pcrs(policy: &str) -> Result<KeyPcrs, serde_json::Error> {
     };
 
     for stmt in &statements {
-        let Some(cond) = stmt.get("Condition") else { continue };
-        let Some(cond_map) = cond.as_object() else { continue };
+        let Some(cond) = stmt.get("Condition") else {
+            continue;
+        };
+        let Some(cond_map) = cond.as_object() else {
+            continue;
+        };
         for (_op, kv) in cond_map {
-            let Some(kv_map) = kv.as_object() else { continue };
+            let Some(kv_map) = kv.as_object() else {
+                continue;
+            };
             for (k, val) in kv_map {
                 // `kms:RecipientAttestation:PCR0` etc. Match
                 // case-insensitively on the prefix; AWS uses the canonical
@@ -402,7 +414,10 @@ struct GetPublicKeyResp {
     encryption_algorithms: Vec<&'static str>,
 }
 
-async fn handle_get_public_key(state: &AppState, body: &[u8]) -> Result<serde_json::Value, KmsError> {
+async fn handle_get_public_key(
+    state: &AppState,
+    body: &[u8],
+) -> Result<serde_json::Value, KmsError> {
     let req: GetPublicKeyReq = serde_json::from_slice(body).map_err(KmsError::Invalid)?;
 
     let stored = if state.auto_create_keys {
@@ -522,7 +537,13 @@ async fn handle_schedule_deletion(
 fn key_path(key_dir: &Path, key_id: &str) -> PathBuf {
     let safe: String = key_id
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     key_dir.join(format!("{safe}.json"))
 }
@@ -530,14 +551,22 @@ fn key_path(key_dir: &Path, key_id: &str) -> PathBuf {
 fn pcrs_path(key_dir: &Path, key_id: &str) -> PathBuf {
     let safe: String = key_id
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     key_dir.join(format!("{safe}.pcrs.json"))
 }
 
 async fn load_key(key_dir: &Path, key_id: &str) -> Result<StoredKey, KmsError> {
     let path = key_path(key_dir, key_id);
-    let raw = fs::read(&path).await.map_err(|_| KmsError::NotFound(key_id.into()))?;
+    let raw = fs::read(&path)
+        .await
+        .map_err(|_| KmsError::NotFound(key_id.into()))?;
     serde_json::from_slice(&raw).map_err(|e| KmsError::Internal(format!("parse stored key: {e}")))
 }
 
@@ -545,7 +574,9 @@ async fn save_key(key_dir: &Path, stored: &StoredKey) -> Result<(), KmsError> {
     let path = key_path(key_dir, &stored.key_id);
     let json = serde_json::to_vec_pretty(stored)
         .map_err(|e| KmsError::Internal(format!("serialize: {e}")))?;
-    fs::write(&path, json).await.map_err(|e| KmsError::Internal(format!("write: {e}")))?;
+    fs::write(&path, json)
+        .await
+        .map_err(|e| KmsError::Internal(format!("write: {e}")))?;
     Ok(())
 }
 
@@ -553,7 +584,9 @@ async fn save_pcrs(key_dir: &Path, key_id: &str, pcrs: &KeyPcrs) -> Result<(), K
     let path = pcrs_path(key_dir, key_id);
     let json = serde_json::to_vec_pretty(pcrs)
         .map_err(|e| KmsError::Internal(format!("serialize pcrs: {e}")))?;
-    fs::write(&path, json).await.map_err(|e| KmsError::Internal(format!("write pcrs: {e}")))?;
+    fs::write(&path, json)
+        .await
+        .map_err(|e| KmsError::Internal(format!("write pcrs: {e}")))?;
     Ok(())
 }
 
@@ -771,9 +804,12 @@ mod tests {
 
         // PCR sidecar must exist on disk.
         let sidecar = pcrs_path(&key_dir, &key_id);
-        assert!(sidecar.exists(), "expected pcrs sidecar at {}", sidecar.display());
-        let saved: KeyPcrs =
-            serde_json::from_slice(&std::fs::read(&sidecar).unwrap()).unwrap();
+        assert!(
+            sidecar.exists(),
+            "expected pcrs sidecar at {}",
+            sidecar.display()
+        );
+        let saved: KeyPcrs = serde_json::from_slice(&std::fs::read(&sidecar).unwrap()).unwrap();
         assert_eq!(saved.pcrs.get("0"), Some(&"aaaa".to_string()));
         assert_eq!(saved.pcrs.get("1"), Some(&"bbbb".to_string()));
         assert_eq!(saved.pcrs.get("2"), Some(&"cccc".to_string()));
@@ -848,8 +884,7 @@ mod tests {
 
         let sidecar = pcrs_path(&key_dir, &key_id);
         assert!(sidecar.exists());
-        let saved: KeyPcrs =
-            serde_json::from_slice(&std::fs::read(&sidecar).unwrap()).unwrap();
+        let saved: KeyPcrs = serde_json::from_slice(&std::fs::read(&sidecar).unwrap()).unwrap();
         assert!(saved.pcrs.is_empty());
     }
 

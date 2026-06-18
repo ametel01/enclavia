@@ -5,16 +5,15 @@ use tokio::sync::mpsc;
 use tracing::{error, info};
 
 use enclavia_egress::{
-    inject_resolver_entries, run_supervisor, stack::run_stack, AllowlistConfig, Config,
-    StaticAllowlistPolicy, UnboundClient, VsockTransport,
+    AllowlistConfig, Config, StaticAllowlistPolicy, UnboundClient, VsockTransport,
+    inject_resolver_entries, run_supervisor, stack::run_stack,
 };
 
 #[tokio::main]
 async fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info".into()),
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .with_ansi(false)
         .init();
@@ -59,7 +58,11 @@ async fn run(config: Config) -> Result<(), Box<dyn std::error::Error>> {
     // egress daemon has no outbound network.
     let mut allowlist = match AllowlistConfig::load_or_empty(&config.allowlist_path) {
         Ok(a) => a,
-        Err(e) => return Err(Box::<dyn std::error::Error>::from(format!("allowlist load failed: {e}"))),
+        Err(e) => {
+            return Err(Box::<dyn std::error::Error>::from(format!(
+                "allowlist load failed: {e}"
+            )));
+        }
     };
     info!(
         entries = allowlist.entries.len(),

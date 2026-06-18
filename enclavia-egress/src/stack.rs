@@ -20,7 +20,7 @@ use smoltcp::socket::tcp;
 use smoltcp::time::Instant as SmolInstant;
 use smoltcp::wire::{HardwareAddress, IpAddress, IpCidr, IpListenEndpoint, Ipv4Packet, TcpPacket};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::{Mutex, mpsc};
 use tracing::{debug, warn};
 
 use crate::AcceptedFlow;
@@ -93,10 +93,7 @@ pub struct FlowStream {
 }
 
 impl FlowStream {
-    fn new(
-        from_socket: mpsc::Receiver<Vec<u8>>,
-        to_socket: mpsc::Sender<Vec<u8>>,
-    ) -> Self {
+    fn new(from_socket: mpsc::Receiver<Vec<u8>>, to_socket: mpsc::Sender<Vec<u8>>) -> Self {
         Self {
             from_socket,
             read_carry: None,
@@ -156,12 +153,10 @@ impl AsyncWrite for FlowStream {
                 cx.waker().wake_by_ref();
                 Poll::Pending
             }
-            Err(mpsc::error::TrySendError::Closed(_)) => {
-                Poll::Ready(Err(io::Error::new(
-                    io::ErrorKind::BrokenPipe,
-                    "flow closed",
-                )))
-            }
+            Err(mpsc::error::TrySendError::Closed(_)) => Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "flow closed",
+            ))),
         }
     }
 
@@ -583,9 +578,7 @@ fn allocate_flow(state: &mut StackState, dst: SocketAddrV4) -> io::Result<FlowSt
             addr: Some(IpAddress::Ipv4(*dst.ip())),
             port: dst.port(),
         })
-        .map_err(|e| {
-            io::Error::other(format!("smoltcp listen failed: {e:?}"))
-        })?;
+        .map_err(|e| io::Error::other(format!("smoltcp listen failed: {e:?}")))?;
     let handle = state.sockets.add(socket);
 
     let (to_forwarder, from_socket) = mpsc::channel::<Vec<u8>>(FLOW_CHANNEL_BYTES / 1024);
@@ -607,8 +600,8 @@ fn allocate_flow(state: &mut StackState, dst: SocketAddrV4) -> io::Result<FlowSt
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::Ipv4Addr;
     use smoltcp::wire::{Ipv4Address, Ipv4Packet as Ipv4PacketMut, TcpPacket as TcpPacketMut};
+    use std::net::Ipv4Addr;
 
     fn syn_packet(src: SocketAddrV4, dst: SocketAddrV4) -> Vec<u8> {
         let ip_hdr_len = 20usize;
@@ -668,4 +661,3 @@ mod tests {
         assert!(parse_new_tcp_syn(&pkt).is_none());
     }
 }
-

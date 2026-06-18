@@ -456,13 +456,17 @@ async fn run_builder(
         let path = fetch_flake_source("builder", BUILDER_FLAKE_URL, rev).await?;
         cmd.env("BUILDER_FLAKE", path);
     } else {
-        eprintln!("No recorded builder_rev on this enclave; reproduce will use the BUILDER_FLAKE in your environment (or the builder's own default), which may differ from what the backend used and produce diverging PCRs.");
+        eprintln!(
+            "No recorded builder_rev on this enclave; reproduce will use the BUILDER_FLAKE in your environment (or the builder's own default), which may differ from what the backend used and produce diverging PCRs."
+        );
     }
     if let Some(rev) = recorded_crates_rev {
         let path = fetch_flake_source("enclavia", ENCLAVIA_FLAKE_URL, rev).await?;
         cmd.env("ENCLAVIA_FLAKE", path);
     } else {
-        eprintln!("No recorded crates_rev on this enclave; reproduce will use the ENCLAVIA_FLAKE in your environment (or the builder's flake.lock pin), which may differ from what the backend used and produce diverging PCRs.");
+        eprintln!(
+            "No recorded crates_rev on this enclave; reproduce will use the ENCLAVIA_FLAKE in your environment (or the builder's flake.lock pin), which may differ from what the backend used and produce diverging PCRs."
+        );
     }
 
     eprintln!("Running local builder: {builder_path:?}");

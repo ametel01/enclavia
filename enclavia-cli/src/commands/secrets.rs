@@ -68,9 +68,9 @@ pub fn validate_name(name: &str) -> Result<(), CliError> {
 /// Parse a `NAME=VALUE` pair. The first `=` is the separator so values
 /// may contain `=` themselves. Empty values are accepted (`NAME=`).
 pub fn parse_name_value(input: &str) -> Result<(String, String), CliError> {
-    let (name, value) = input.split_once('=').ok_or_else(|| {
-        CliError::Other(format!("expected NAME=VALUE, got {input:?}"))
-    })?;
+    let (name, value) = input
+        .split_once('=')
+        .ok_or_else(|| CliError::Other(format!("expected NAME=VALUE, got {input:?}")))?;
     validate_name(name)?;
     Ok((name.to_string(), value.to_string()))
 }
@@ -115,10 +115,7 @@ pub async fn set(
 }
 
 /// `enclavia secret list`.
-pub async fn list(
-    client: &ApiClient,
-    enclave_id: &str,
-) -> Result<Vec<SecretSummary>, CliError> {
+pub async fn list(client: &ApiClient, enclave_id: &str) -> Result<Vec<SecretSummary>, CliError> {
     client.list_secrets(enclave_id).await
 }
 

@@ -27,10 +27,10 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
 
+use axum::Router;
 use axum::extract::{Query, State};
 use axum::response::Html;
 use axum::routing::get;
-use axum::Router;
 use base64::Engine;
 use chrono::{Duration, Utc};
 use rand::RngCore;
@@ -161,8 +161,7 @@ impl PendingLogin {
             .await
             .map_err(|_| {
                 CliError::Other(
-                    "timed out waiting for browser. Run `enclavia auth login` to try again."
-                        .into(),
+                    "timed out waiting for browser. Run `enclavia auth login` to try again.".into(),
                 )
             })?
             .map_err(|_| CliError::Other("loopback callback channel dropped".into()))?;
@@ -186,9 +185,9 @@ impl PendingLogin {
                 "authorization failed: state parameter mismatch".into(),
             ));
         }
-        let code = cb.code.ok_or_else(|| {
-            CliError::Other("authorization failed: no code in callback".into())
-        })?;
+        let code = cb
+            .code
+            .ok_or_else(|| CliError::Other("authorization failed: no code in callback".into()))?;
 
         let token = exchange_code(&backend, &code, &redirect_uri, &pkce_verifier).await?;
 
@@ -361,9 +360,10 @@ mod tests {
         let v = generate_verifier();
         assert!(v.len() >= 43);
         assert!(v.len() <= 128);
-        assert!(v
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b)));
+        assert!(
+            v.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
+        );
     }
 
     #[test]

@@ -4,9 +4,8 @@ use tracing::{debug, info};
 
 use crate::error::Error;
 
-type WsStream = tokio_tungstenite::WebSocketStream<
-    tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
->;
+type WsStream =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 /// Receive the next binary WebSocket frame, skipping non-binary messages.
 pub(crate) async fn recv_binary(ws: &mut WsStream) -> Result<Vec<u8>, Error> {
@@ -38,8 +37,7 @@ pub(crate) async fn perform_handshake(
 
     // -> e
     let len = handshake.write_message(&[], &mut buf)?;
-    ws.send(Message::Binary(buf[..len].to_vec().into()))
-        .await?;
+    ws.send(Message::Binary(buf[..len].to_vec().into())).await?;
     debug!("Sent handshake -> e");
 
     // <- e, ee

@@ -21,17 +21,17 @@ pub mod stack;
 pub mod transport;
 
 pub use config::{
-    assemble_from_cli, parse_cli_entry, parse_cli_resolver, validate_json, AllowlistConfig,
-    AllowlistEntry, AllowlistFlagError, AllowlistLoadError, Config, HostMatcher, HostnameEntry,
-    Protocol, RawAllowlist, RawEgressEntry, SCHEMA_VERSION,
+    AllowlistConfig, AllowlistEntry, AllowlistFlagError, AllowlistLoadError, Config, HostMatcher,
+    HostnameEntry, Protocol, RawAllowlist, RawEgressEntry, SCHEMA_VERSION, assemble_from_cli,
+    parse_cli_entry, parse_cli_resolver, validate_json,
 };
 pub use policy::{AllowAll, ConnectPolicy, PolicyDecision, StaticAllowlistPolicy};
-pub use resolver::{Resolver, UnboundClient};
 #[cfg(any(test, feature = "test-utils"))]
 pub use resolver::MockResolver;
-pub use transport::{EgressTransport, VsockTransport};
+pub use resolver::{Resolver, UnboundClient};
 #[cfg(feature = "test-utils")]
 pub use transport::UdsTransport;
+pub use transport::{EgressTransport, VsockTransport};
 
 /// Mirror every `resolvers[i]:53/tcp` entry into the allowlist's IP
 /// literal list.
@@ -65,7 +65,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 use tracing::{error, info, warn};
 
-use enclavia_protocol::egress::{write_open_frame, Open};
+use enclavia_protocol::egress::{Open, write_open_frame};
 
 /// Forward one accepted TCP flow to `egress-host`.
 ///
@@ -165,8 +165,8 @@ pub async fn run_supervisor<T, P>(
         let transport = transport.clone();
         let policy = policy.clone();
         tokio::spawn(async move {
-            if let Err(e) = forward_flow(flow.dst, flow.stream, transport.as_ref(), policy.as_ref())
-                .await
+            if let Err(e) =
+                forward_flow(flow.dst, flow.stream, transport.as_ref(), policy.as_ref()).await
             {
                 error!(dst = %flow.dst, "Flow forwarding failed: {e}");
             }

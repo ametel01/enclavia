@@ -88,8 +88,7 @@ const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 async fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info".into()),
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         // Output lands on the serial console; ANSI escapes turn into
         // literal garbage there. Same setting as every other in-enclave
@@ -123,7 +122,10 @@ async fn main() {
         std::process::exit(1);
     }
 
-    info!(count = secrets.len(), "secrets injected into OCI bundle env");
+    info!(
+        count = secrets.len(),
+        "secrets injected into OCI bundle env"
+    );
 }
 
 fn parse_argv() -> Result<PathBuf, String> {
@@ -177,10 +179,7 @@ async fn fetch_secrets()
     stream.read_exact(&mut len_buf).await?;
     let len = u32::from_be_bytes(len_buf) as usize;
     if len > MAX_PAYLOAD_BYTES {
-        return Err(format!(
-            "secrets payload length {len} exceeds max {MAX_PAYLOAD_BYTES}"
-        )
-        .into());
+        return Err(format!("secrets payload length {len} exceeds max {MAX_PAYLOAD_BYTES}").into());
     }
     let mut bytes = vec![0u8; len];
     stream.read_exact(&mut bytes).await?;
@@ -205,7 +204,11 @@ async fn fetch_secrets()
         return Err("host sent zero-length payload (expected at least an empty CBOR map)".into());
     }
     let map: BTreeMap<String, Vec<u8>> = ciborium::de::from_reader(&bytes[..])?;
-    info!(count = map.len(), bytes = bytes.len(), "received secrets payload from host");
+    info!(
+        count = map.len(),
+        bytes = bytes.len(),
+        "received secrets payload from host"
+    );
     Ok(map)
 }
 
@@ -217,9 +220,9 @@ async fn inject_into_bundle(
     secrets: &BTreeMap<String, Vec<u8>>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let config_path = bundle.join("config.json");
-    let raw = tokio::fs::read(&config_path).await.map_err(|e| {
-        format!("reading {}: {e}", config_path.display())
-    })?;
+    let raw = tokio::fs::read(&config_path)
+        .await
+        .map_err(|e| format!("reading {}: {e}", config_path.display()))?;
     let mut config: serde_json::Value = serde_json::from_slice(&raw)
         .map_err(|e| format!("parsing {} as JSON: {e}", config_path.display()))?;
 
@@ -265,9 +268,8 @@ fn merge_env_into_config(
         .ok_or_else(|| "config.json: `process.env` is not an array".to_string())?;
 
     for (name, value_bytes) in secrets {
-        let value = std::str::from_utf8(value_bytes).map_err(|_| {
-            format!("secret `{name}` value is not valid UTF-8; refusing to inject")
-        })?;
+        let value = std::str::from_utf8(value_bytes)
+            .map_err(|_| format!("secret `{name}` value is not valid UTF-8; refusing to inject"))?;
         let new_entry = format!("{name}={value}");
         let prefix = format!("{name}=");
         let mut replaced = false;

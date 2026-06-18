@@ -20,11 +20,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     println!("[test] Connected and attested!");
 
-    let resp = client
-        .get("/")
-        .header("Host", "localhost")
-        .send()
-        .await?;
+    let resp = client.get("/").header("Host", "localhost").send().await?;
 
     println!("[test] Status: {}", resp.status());
     println!("[test] Headers: {:?}", resp.headers());

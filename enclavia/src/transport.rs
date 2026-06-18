@@ -9,9 +9,8 @@ use tracing::{debug, error, trace, warn};
 use crate::error::Error;
 use crate::noise::recv_binary;
 
-type WsStream = tokio_tungstenite::WebSocketStream<
-    tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
->;
+type WsStream =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 type PendingMap = HashMap<u64, oneshot::Sender<Result<Vec<u8>, Error>>>;
 type StreamMap = HashMap<u64, mpsc::Sender<Result<Vec<u8>, Error>>>;
@@ -80,12 +79,10 @@ fn try_decrypt<T: serde::de::DeserializeOwned>(
         return Ok(None);
     }
 
-    let payload_len =
-        transport.read_message(&accum[4..4 + encrypted_len], read_buf)?;
+    let payload_len = transport.read_message(&accum[4..4 + encrypted_len], read_buf)?;
 
-    let msg: T =
-        ciborium::de::from_reader(&read_buf[..payload_len])
-            .map_err(|e| Error::Cbor(e.to_string()))?;
+    let msg: T = ciborium::de::from_reader(&read_buf[..payload_len])
+        .map_err(|e| Error::Cbor(e.to_string()))?;
 
     Ok(Some((msg, 4 + encrypted_len)))
 }
@@ -262,11 +259,7 @@ fn notify_all_closed(pending: &mut PendingMap, streams: &mut StreamMap) {
     }
 }
 
-fn dispatch_response(
-    pending: &mut PendingMap,
-    streams: &mut StreamMap,
-    msg: ServerMessage,
-) {
+fn dispatch_response(pending: &mut PendingMap, streams: &mut StreamMap, msg: ServerMessage) {
     match msg {
         ServerMessage::Data { id, payload } => {
             if let Some(tx) = pending.remove(&id) {

@@ -87,8 +87,8 @@ impl UnboundClient {
     /// answer. `unbound` owns retries, recursion, DNSSEC validation,
     /// caching: we just ferry one request/response pair.
     async fn query_a(&self, host: &str) -> io::Result<Vec<Ipv4Addr>> {
-        let name = Name::from_ascii(host)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+        let name =
+            Name::from_ascii(host).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
         let request_id: u16 = rand::random();
         let mut request = Message::new(request_id, MessageType::Query, OpCode::Query);
         request.metadata.recursion_desired = true;
@@ -125,9 +125,7 @@ impl UnboundClient {
         if resp_len > MAX_RESPONSE_BYTES {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!(
-                    "DNS response too large: {resp_len} > {MAX_RESPONSE_BYTES} bytes"
-                ),
+                format!("DNS response too large: {resp_len} > {MAX_RESPONSE_BYTES} bytes"),
             ));
         }
         let mut resp_buf = vec![0u8; resp_len];
@@ -331,10 +329,7 @@ mod tests {
 
     #[tokio::test]
     async fn mock_resolver_returns_canned_answers() {
-        let mock = MockResolver::with_answer(
-            "api.openai.com",
-            [Ipv4Addr::new(1, 2, 3, 4)],
-        );
+        let mock = MockResolver::with_answer("api.openai.com", [Ipv4Addr::new(1, 2, 3, 4)]);
         let got = mock.resolve("api.openai.com").await.unwrap();
         assert_eq!(got, vec![Ipv4Addr::new(1, 2, 3, 4)]);
     }

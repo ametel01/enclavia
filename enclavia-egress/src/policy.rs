@@ -189,8 +189,7 @@ mod tests {
 
     #[tokio::test]
     async fn empty_allowlist_denies_everything() {
-        let policy =
-            StaticAllowlistPolicy::new(AllowlistConfig::empty(), allow_all_resolver());
+        let policy = StaticAllowlistPolicy::new(AllowlistConfig::empty(), allow_all_resolver());
         let dst = SocketAddrV4::new(Ipv4Addr::new(1, 2, 3, 4), 443);
         assert_eq!(policy.allow_tcp(dst).await, PolicyDecision::Deny);
     }
@@ -312,9 +311,7 @@ mod tests {
         // Models main()'s startup behaviour: a config with one resolver
         // and no IP entries has `resolvers[i]:53/tcp` mirrored into
         // `entries`, so unbound's own outbound queries are permitted.
-        let mut cfg = cfg_from_json(
-            r#"{ "version": 1, "resolvers": ["1.1.1.1"], "egress": [] }"#,
-        );
+        let mut cfg = cfg_from_json(r#"{ "version": 1, "resolvers": ["1.1.1.1"], "egress": [] }"#);
         assert!(cfg.entries.is_empty(), "test setup: no IP entries");
         crate::inject_resolver_entries(&mut cfg);
         let policy = StaticAllowlistPolicy::new(cfg, allow_all_resolver());

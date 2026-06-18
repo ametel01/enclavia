@@ -41,7 +41,9 @@ pub fn load(path: &Path) -> Result<ServerConfig, Box<dyn std::error::Error>> {
             // shape error worth surfacing loudly rather than silently
             // accepting.
             if bytes.len() != 65 || bytes[0] != 0x04 {
-                return Err("control_public_key must be 65-byte uncompressed SEC1 (0x04 || X || Y)".into());
+                return Err(
+                    "control_public_key must be 65-byte uncompressed SEC1 (0x04 || X || Y)".into(),
+                );
             }
             Some(VerifyingKey::from_sec1_bytes(&bytes)?)
         }

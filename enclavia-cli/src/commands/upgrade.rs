@@ -118,9 +118,7 @@ pub async fn chain(client: &ApiClient, id: &str) -> Result<ChainSummary, CliErro
     let image_digest = enclave
         .get("image_digest")
         .and_then(|v| v.as_str())
-        .ok_or_else(|| {
-            CliError::Other("enclave row missing `image_digest`".to_string())
-        })?
+        .ok_or_else(|| CliError::Other("enclave row missing `image_digest`".to_string()))?
         .to_string();
     // The enclave row stores the builder's pcr.json verbatim, so the keys
     // arrive in nitro-cli casing (`PCR0`); the extractor tolerates both
@@ -203,9 +201,9 @@ fn debug_mode_from_enclave_row(enclave: &serde_json::Value) -> bool {
 }
 
 fn pcrs_from_enclave_row(enclave: &serde_json::Value) -> Result<PcrsHex, CliError> {
-    let pcrs_obj = enclave.get("pcrs").ok_or_else(|| {
-        CliError::Other("enclave row missing `pcrs`".to_string())
-    })?;
+    let pcrs_obj = enclave
+        .get("pcrs")
+        .ok_or_else(|| CliError::Other("enclave row missing `pcrs`".to_string()))?;
     // The backend persists the builder's pcr.json verbatim, which uses the
     // nitro-cli `PCR0`/`PCR1`/`PCR2` casing. Accept lowercase as well so a
     // future normalization on the row can't break the walker.
@@ -242,9 +240,7 @@ fn control_key_bytes_from_enclave_row(
             let mut bytes = Vec::with_capacity(arr.len());
             for v in arr {
                 let n = v.as_u64().filter(|n| *n <= 255).ok_or_else(|| {
-                    CliError::Other(
-                        "control_public_key array element is not a byte".to_string(),
-                    )
+                    CliError::Other("control_public_key array element is not a byte".to_string())
                 })?;
                 bytes.push(n as u8);
             }
@@ -281,9 +277,8 @@ fn wire_to_chain_link(w: &ChainLinkJson) -> Result<ChainLink, CliError> {
         sequence: w
             .sequence
             .map(|s| {
-                u64::try_from(s).map_err(|_| {
-                    CliError::Other(format!("negative sequence {s} from backend"))
-                })
+                u64::try_from(s)
+                    .map_err(|_| CliError::Other(format!("negative sequence {s} from backend")))
             })
             .transpose()?,
         kind: w.kind,
@@ -301,11 +296,9 @@ fn decode_payload(kind: &ChainLinkKind, bytes: &[u8]) -> Option<DecodedPayload> 
         ChainLinkKind::Upgrade => ciborium::de::from_reader::<UpgradePayload, _>(bytes)
             .ok()
             .map(DecodedPayload::Upgrade),
-        ChainLinkKind::Revocation => {
-            ciborium::de::from_reader::<RevocationPayload, _>(bytes)
-                .ok()
-                .map(DecodedPayload::Revocation)
-        }
+        ChainLinkKind::Revocation => ciborium::de::from_reader::<RevocationPayload, _>(bytes)
+            .ok()
+            .map(DecodedPayload::Revocation),
     }
 }
 
@@ -331,7 +324,9 @@ pub async fn confirm_upgrade(
     upgrade_id: &str,
     valid_from: Option<DateTime<Utc>>,
 ) -> Result<StagedUpgradeJson, CliError> {
-    client.confirm_upgrade(enclave_id, upgrade_id, valid_from).await
+    client
+        .confirm_upgrade(enclave_id, upgrade_id, valid_from)
+        .await
 }
 
 /// Revoke a confirmed upgrade before it fires. The running enclave keeps
@@ -672,8 +667,7 @@ mod tests {
             ("expired", StagedUpgradeStatus::Expired),
         ];
         for (s, expected) in &cases {
-            let got: StagedUpgradeStatus =
-                serde_json::from_str(&format!("\"{s}\"")).unwrap();
+            let got: StagedUpgradeStatus = serde_json::from_str(&format!("\"{s}\"")).unwrap();
             assert_eq!(got, *expected, "variant {s}");
         }
     }

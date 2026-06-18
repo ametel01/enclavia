@@ -48,10 +48,11 @@ pub(crate) fn serialize_request(
 
     // Content-Length if there's a body and no Content-Length header already set
     if let Some(body) = body {
-        if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-length")) {
-            out.extend_from_slice(
-                format!("Content-Length: {}\r\n", body.len()).as_bytes(),
-            );
+        if !headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+        {
+            out.extend_from_slice(format!("Content-Length: {}\r\n", body.len()).as_bytes());
         }
     }
 
@@ -75,7 +76,10 @@ pub(crate) fn serialize_request(
 pub(crate) fn try_parse_response_head(buf: &[u8]) -> Result<Option<(u16, usize)>, Error> {
     let mut headers = [httparse::EMPTY_HEADER; 64];
     let mut resp = httparse::Response::new(&mut headers);
-    match resp.parse(buf).map_err(|e| Error::HttpParse(e.to_string()))? {
+    match resp
+        .parse(buf)
+        .map_err(|e| Error::HttpParse(e.to_string()))?
+    {
         httparse::Status::Complete(n) => {
             let code = resp
                 .code

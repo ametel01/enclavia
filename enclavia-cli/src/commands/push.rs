@@ -239,10 +239,15 @@ async fn run_docker(args: &[&str]) -> Result<(), CliError> {
         .status()
         .await
         .map_err(|e| {
-            CliError::Other(format!("failed to run docker (is it installed and on $PATH?): {e}"))
+            CliError::Other(format!(
+                "failed to run docker (is it installed and on $PATH?): {e}"
+            ))
         })?;
     if !status.success() {
-        return Err(CliError::Other(format!("docker {} failed: {status}", args[0])));
+        return Err(CliError::Other(format!(
+            "docker {} failed: {status}",
+            args[0]
+        )));
     }
     Ok(())
 }
@@ -321,9 +326,7 @@ mod tests {
     #[test]
     fn parse_push_digest_pulls_sha256_from_summary() {
         // The line docker emits at the very end of a successful push.
-        let d = super::parse_push_digest(
-            "v1: digest: sha256:0123456789abcdef size: 5678",
-        );
+        let d = super::parse_push_digest("v1: digest: sha256:0123456789abcdef size: 5678");
         assert_eq!(d.as_deref(), Some("sha256:0123456789abcdef"));
     }
 
