@@ -8,5 +8,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Added
 
+- Add substrate-neutral attestation model types for Nitro and SEV-SNP evidence and identity policies.
 - Document the current Nitro attestation compatibility surface for the SEV-SNP backend work.
 - Establish progress and changelog tracking for the SEV-SNP implementation plan.

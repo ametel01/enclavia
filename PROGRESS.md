@@ -6,13 +6,13 @@ Additional context: `/Users/alexmetelli/source/sev-snp-enclavia-brainstorm/READM
 
 ## Status
 
-Current status: Step 1 complete; Step 2 is next.
+Current status: Step 2 complete; Step 3 is next.
 
 ## Step Checklist
 
 - [x] Step 0: Progress and Changelog Tracking Setup
 - [x] Step 1: Baseline Quality Gate Run and Nitro Surface Map
-- [ ] Step 2: Introduce Substrate-Neutral Attestation Types
+- [x] Step 2: Introduce Substrate-Neutral Attestation Types
 - [ ] Step 3: Move Nitro Verification Behind the New Interface
 - [ ] Step 4: Add Fake SEV-SNP Evidence and Verifier
 - [ ] Step 5: Expose TEE Identity Selection in SDK and Demo Server Flow
@@ -23,6 +23,28 @@ Current status: Step 1 complete; Step 2 is next.
 - [ ] Step 10: Build the Minimal Runtime Prototype
 
 ## Update Log
+
+### 2026-06-19 - Step 2: Introduce Substrate-Neutral Attestation Types
+
+Completed:
+- Added substrate-neutral attestation model types in `enclavia-protocol/src/attestation.rs`.
+- Added `AttestationBinding`, `Evidence`, `SevSnpCertChain`, `SevSnpTcb`, `ExpectedIdentity`, and `VerifiedIdentity`.
+- Kept existing Nitro APIs and verifier signatures source-compatible: `Pcrs`, `AttestedIdentity`, `verify_against`, `verify_and_extract`, `verify_and_extract_pcrs`, `verify_control_nonce_attestation`, and `verify_chain_attestation` remain in place.
+- Added CBOR round-trip tests for the new binding, evidence, expected identity, and verified identity models.
+
+Validation:
+- `rustfmt --edition 2024 enclavia-protocol/src/attestation.rs`: passed.
+- `cargo test -p enclavia-protocol`: passed, 83 tests.
+- `cargo check -p enclavia`: passed.
+- `cargo test -p enclavia-protocol --features test-utils`: passed, 83 tests.
+- Full plan gates remain blocked in this local shell because `nix` is not installed and the direct macOS workspace build fails on the Linux-vsock dependency, as recorded in Step 1.
+
+Commit:
+- Step 1 commit: `91880bd docs: map nitro attestation surfaces`.
+- This step is committed as `feat(protocol): add tee-neutral attestation model`.
+
+Next step:
+- Step 3: Move Nitro Verification Behind the New Interface.
 
 ### 2026-06-19 - Step 1: Baseline Quality Gate Run and Nitro Surface Map
 

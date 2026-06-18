@@ -27,6 +27,7 @@ use attestation_doc_validation::{
 };
 use aws_nitro_enclaves_nsm_api::api::AttestationDoc;
 use base64::Engine;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 /// PCR (Platform Configuration Register) measurements that identify a
@@ -35,7 +36,7 @@ use sha2::{Digest, Sha256};
 /// - `pcr0` — Enclave Image File (EIF) measurement.
 /// - `pcr1` — Enclave OS measurement.
 /// - `pcr2` — Application configuration measurement.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pcrs {
     /// EIF measurement.
     pub pcr0: Vec<u8>,
@@ -54,6 +55,163 @@ impl Pcrs {
         hasher.update(&self.pcr1);
         hasher.update(&self.pcr2);
         hasher.finalize().into()
+    }
+}
+
+/// Domain-separated bytes that an attestation document must bind to.
+///
+/// Nitro currently places the Noise handshake hash in the NSM document nonce.
+/// SEV-SNP will use a domain-separated digest in `REPORT_DATA`. Keeping the
+/// domain next to the raw material makes the intended binding explicit before
+/// each backend maps it into its substrate-specific report field.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttestationBinding {
+    /// Human-readable domain string, versioned by the caller.
+    pub domain: String,
+    /// Backend-specific binding input before final report-field encoding.
+    #[serde(with = "serde_bytes")]
+    pub material: Vec<u8>,
+}
+
+impl AttestationBinding {
+    /// Build a binding from a domain and raw material.
+    pub fn new(domain: impl Into<String>, material: impl Into<Vec<u8>>) -> Self {
+        Self {
+            domain: domain.into(),
+            material: material.into(),
+        }
+    }
+}
+
+/// Versioned SEV-SNP binding domain for Noise-session reports.
+pub const SEV_SNP_SESSION_BINDING_DOMAIN: &str = "enclavia/sev-snp/session/v1";
+
+/// Attestation evidence bytes before verification.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Evidence {
+    /// AWS Nitro NSM attestation document bytes.
+    NitroNsm {
+        /// Raw COSE/CBOR NSM document.
+        #[serde(with = "serde_bytes")]
+        document: Vec<u8>,
+    },
+    /// AMD SEV-SNP report bytes plus certificate material.
+    SevSnp {
+        /// Raw SEV-SNP attestation report.
+        #[serde(with = "serde_bytes")]
+        report: Vec<u8>,
+        /// Certificate material needed by the verifier.
+        cert_chain: SevSnpCertChain,
+    },
+}
+
+/// Certificate material accompanying an SEV-SNP report.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SevSnpCertChain {
+    /// AMD Root Key certificate.
+    #[serde(with = "serde_bytes")]
+    pub ark: Vec<u8>,
+    /// AMD Signing Key certificate.
+    #[serde(with = "serde_bytes")]
+    pub ask: Vec<u8>,
+    /// Versioned Chip Endorsement Key certificate.
+    #[serde(with = "serde_bytes")]
+    pub vcek: Vec<u8>,
+}
+
+/// SEV-SNP platform TCB components used for minimum-TCB policy checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SevSnpTcb {
+    pub boot_loader: u8,
+    pub tee: u8,
+    pub snp: u8,
+    pub microcode: u8,
+}
+
+/// Expected enclave identity policy for a TEE backend.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ExpectedIdentity {
+    /// Existing Nitro PCR identity.
+    Nitro { pcrs: Pcrs },
+    /// SEV-SNP launch identity and platform policy.
+    SevSnp {
+        /// Expected launch measurement.
+        #[serde(with = "serde_bytes")]
+        measurement: Vec<u8>,
+        /// Required guest policy bits.
+        guest_policy: u64,
+        /// Minimum acceptable platform TCB.
+        minimum_tcb: SevSnpTcb,
+        /// Optional expected ID key digest.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            with = "serde_bytes_opt"
+        )]
+        id_key_digest: Option<Vec<u8>>,
+        /// Optional expected author key digest.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            with = "serde_bytes_opt"
+        )]
+        author_key_digest: Option<Vec<u8>>,
+    },
+}
+
+/// Identity extracted after backend-specific verification succeeds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum VerifiedIdentity {
+    /// Verified Nitro PCR identity.
+    Nitro { pcrs: Pcrs },
+    /// Verified SEV-SNP launch identity and platform state.
+    SevSnp {
+        /// Verified launch measurement.
+        #[serde(with = "serde_bytes")]
+        measurement: Vec<u8>,
+        /// Verified guest policy bits.
+        guest_policy: u64,
+        /// Verified platform TCB.
+        tcb: SevSnpTcb,
+        /// Verified ID key digest, if present.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            with = "serde_bytes_opt"
+        )]
+        id_key_digest: Option<Vec<u8>>,
+        /// Verified author key digest, if present.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            with = "serde_bytes_opt"
+        )]
+        author_key_digest: Option<Vec<u8>>,
+    },
+}
+
+/// `serde_bytes`-style adapter for optional byte vectors.
+mod serde_bytes_opt {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S>(v: &Option<Vec<u8>>, ser: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match v {
+            Some(bytes) => serde_bytes::Bytes::new(bytes).serialize(ser),
+            None => ser.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D>(de: D) -> Result<Option<Vec<u8>>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Option::<serde_bytes::ByteBuf>::deserialize(de).map(|o| o.map(|b| b.into_vec()))
     }
 }
 
@@ -820,6 +978,79 @@ mod tests {
     fn hh() -> Vec<u8> {
         // 32-byte BLAKE2s-shaped handshake hash for tests.
         (0u8..32).collect()
+    }
+
+    fn cbor_roundtrip<T>(value: &T) -> T
+    where
+        T: Serialize + for<'de> Deserialize<'de> + PartialEq + std::fmt::Debug,
+    {
+        let mut buf = Vec::new();
+        ciborium::into_writer(value, &mut buf).expect("encode");
+        let decoded: T = ciborium::from_reader(&buf[..]).expect("decode");
+        assert_eq!(&decoded, value);
+        decoded
+    }
+
+    #[test]
+    fn attestation_binding_round_trips_through_cbor() {
+        let binding = AttestationBinding::new(SEV_SNP_SESSION_BINDING_DOMAIN, hh());
+        cbor_roundtrip(&binding);
+    }
+
+    #[test]
+    fn evidence_round_trips_through_cbor() {
+        cbor_roundtrip(&Evidence::NitroNsm {
+            document: vec![0xa1, 0x01, 0x02],
+        });
+
+        cbor_roundtrip(&Evidence::SevSnp {
+            report: vec![0x51; 1184],
+            cert_chain: SevSnpCertChain {
+                ark: b"ark".to_vec(),
+                ask: b"ask".to_vec(),
+                vcek: b"vcek".to_vec(),
+            },
+        });
+    }
+
+    #[test]
+    fn expected_identity_round_trips_through_cbor() {
+        cbor_roundtrip(&ExpectedIdentity::Nitro {
+            pcrs: seed_pcrs(0x41),
+        });
+
+        cbor_roundtrip(&ExpectedIdentity::SevSnp {
+            measurement: vec![0x22; 48],
+            guest_policy: 0x30000,
+            minimum_tcb: SevSnpTcb {
+                boot_loader: 3,
+                tee: 2,
+                snp: 1,
+                microcode: 9,
+            },
+            id_key_digest: Some(vec![0x33; 48]),
+            author_key_digest: None,
+        });
+    }
+
+    #[test]
+    fn verified_identity_round_trips_through_cbor() {
+        cbor_roundtrip(&VerifiedIdentity::Nitro {
+            pcrs: seed_pcrs(0x42),
+        });
+
+        cbor_roundtrip(&VerifiedIdentity::SevSnp {
+            measurement: vec![0x44; 48],
+            guest_policy: 0x30000,
+            tcb: SevSnpTcb {
+                boot_loader: 4,
+                tee: 3,
+                snp: 2,
+                microcode: 10,
+            },
+            id_key_digest: None,
+            author_key_digest: Some(vec![0x55; 48]),
+        });
     }
 
     #[test]
