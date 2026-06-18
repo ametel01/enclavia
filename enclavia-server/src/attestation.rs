@@ -1,3 +1,12 @@
+#[cfg(feature = "sev-snp")]
+use enclavia_protocol::attestation::SevSnpCertChain;
+#[cfg(any(test, feature = "test-utils"))]
+use enclavia_protocol::attestation::SevSnpTcb;
+use enclavia_protocol::attestation::{
+    AttestationBinding, Evidence, NITRO_NSM_HANDSHAKE_BINDING_DOMAIN,
+    SEV_SNP_SESSION_BINDING_DOMAIN, sev_snp_session_report_data,
+};
+
 /// RAII guard that ensures `nsm_exit(fd)` is called when dropped.
 struct NsmGuard(i32);
 
@@ -7,40 +16,262 @@ impl Drop for NsmGuard {
     }
 }
 
+/// Local evidence-generation request shared by TEE attestation providers.
+pub struct AttestationRequest<'a> {
+    /// Versioned, domain-separated bytes to bind into the TEE report.
+    pub binding: &'a AttestationBinding,
+    /// Extra caller bytes for substrates that have a separate attestation
+    /// payload slot. Nitro maps this to NSM `user_data`; SEV-SNP has no
+    /// equivalent report field and ignores it.
+    pub user_data: &'a [u8],
+}
+
+/// Produces local attestation evidence from the current enclave/guest.
+pub trait AttestationProvider {
+    /// Return typed evidence for the selected TEE backend.
+    fn evidence(
+        &self,
+        request: AttestationRequest<'_>,
+    ) -> Result<Evidence, AttestationProviderError>;
+}
+
+/// Errors while producing local attestation evidence.
+#[derive(Debug, thiserror::Error)]
+pub enum AttestationProviderError {
+    /// The caller passed a binding domain that this provider does not support.
+    #[error("attestation binding domain `{actual}` does not match expected `{expected}`")]
+    WrongBindingDomain { actual: String, expected: String },
+    /// The Nitro NSM driver failed or returned an unexpected response.
+    #[error("Nitro NSM attestation failed: {0}")]
+    Nitro(String),
+    /// The SEV-SNP guest driver failed or returned unusable evidence.
+    #[cfg(feature = "sev-snp")]
+    #[error("SEV-SNP guest attestation failed: {0}")]
+    SevSnp(String),
+}
+
+/// Production Nitro provider backed by `/dev/nsm`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NitroNsmProvider;
+
+impl AttestationProvider for NitroNsmProvider {
+    fn evidence(
+        &self,
+        request: AttestationRequest<'_>,
+    ) -> Result<Evidence, AttestationProviderError> {
+        ensure_binding_domain(request.binding, NITRO_NSM_HANDSHAKE_BINDING_DOMAIN)?;
+        Ok(Evidence::NitroNsm {
+            document: request_nsm_attestation(&request.binding.material, request.user_data)?,
+        })
+    }
+}
+
+/// Production SEV-SNP provider backed by `/dev/sev-guest`.
+#[cfg(all(feature = "sev-snp", target_os = "linux"))]
+#[derive(Debug, Clone, Copy)]
+pub struct SevSnpGuestProvider {
+    message_version: Option<u32>,
+    vmpl: Option<u32>,
+}
+
+#[cfg(all(feature = "sev-snp", target_os = "linux"))]
+impl Default for SevSnpGuestProvider {
+    fn default() -> Self {
+        Self {
+            message_version: Some(1),
+            vmpl: Some(1),
+        }
+    }
+}
+
+#[cfg(all(feature = "sev-snp", target_os = "linux"))]
+impl SevSnpGuestProvider {
+    /// Build a provider using SNP guest message version 1 and VMPL 1.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Build a provider with explicit kernel/firmware request knobs.
+    pub fn with_request_options(message_version: Option<u32>, vmpl: Option<u32>) -> Self {
+        Self {
+            message_version,
+            vmpl,
+        }
+    }
+}
+
+#[cfg(all(feature = "sev-snp", target_os = "linux"))]
+impl AttestationProvider for SevSnpGuestProvider {
+    fn evidence(
+        &self,
+        request: AttestationRequest<'_>,
+    ) -> Result<Evidence, AttestationProviderError> {
+        let report_data = sev_snp_report_data_for_binding(request.binding)?;
+        let mut firmware = sev::firmware::guest::Firmware::open()
+            .map_err(|e| AttestationProviderError::SevSnp(format!("open /dev/sev-guest: {e}")))?;
+        let (report, certs) = firmware
+            .get_ext_report(self.message_version, Some(report_data), self.vmpl)
+            .map_err(|e| AttestationProviderError::SevSnp(format!("get_ext_report: {e}")))?;
+        let cert_chain = certs
+            .ok_or_else(|| {
+                AttestationProviderError::SevSnp(
+                    "extended report did not include certificate material".into(),
+                )
+            })
+            .and_then(sev_snp_cert_chain_from_table)?;
+        Ok(Evidence::SevSnp { report, cert_chain })
+    }
+}
+
+/// Test/debug SEV-SNP provider backed by protocol fake evidence.
+#[cfg(any(test, feature = "test-utils"))]
+#[derive(Debug, Clone)]
+pub struct FakeSevSnpProvider {
+    measurement: Vec<u8>,
+    guest_policy: u64,
+    tcb: SevSnpTcb,
+}
+
+#[cfg(any(test, feature = "test-utils"))]
+impl FakeSevSnpProvider {
+    /// Build fake SEV-SNP evidence with stable placeholder policy fields.
+    pub fn new(measurement: Vec<u8>) -> Self {
+        Self {
+            measurement,
+            guest_policy: 0x30000,
+            tcb: SevSnpTcb {
+                boot_loader: 3,
+                tee: 3,
+                snp: 3,
+                microcode: 3,
+            },
+        }
+    }
+}
+
+#[cfg(any(test, feature = "test-utils"))]
+impl AttestationProvider for FakeSevSnpProvider {
+    fn evidence(
+        &self,
+        request: AttestationRequest<'_>,
+    ) -> Result<Evidence, AttestationProviderError> {
+        ensure_binding_domain(request.binding, SEV_SNP_SESSION_BINDING_DOMAIN)?;
+        let mut fake = enclavia_protocol::attestation::test_utils::FakeSevSnpEvidence::for_session(
+            self.measurement.clone(),
+            &request.binding.material,
+        );
+        fake.guest_policy = self.guest_policy;
+        fake.tcb = self.tcb;
+        Ok(fake.evidence())
+    }
+}
+
 pub fn get_attestation_with_data(
     handshake_hash: &[u8],
     user_data: &[u8],
 ) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let binding = AttestationBinding::new(NITRO_NSM_HANDSHAKE_BINDING_DOMAIN, handshake_hash);
+    match NitroNsmProvider.evidence(AttestationRequest {
+        binding: &binding,
+        user_data,
+    })? {
+        Evidence::NitroNsm { document } => Ok(document),
+        Evidence::SevSnp { .. } => Err(Box::new(std::io::Error::other(
+            "Nitro provider returned SEV-SNP evidence",
+        ))),
+    }
+}
+
+fn request_nsm_attestation(
+    nonce: &[u8],
+    user_data: &[u8],
+) -> Result<Vec<u8>, AttestationProviderError> {
     use aws_nitro_enclaves_nsm_api::api::{Request, Response};
     use aws_nitro_enclaves_nsm_api::driver::{nsm_init, nsm_process_request};
 
     let fd = nsm_init();
     if fd == -1 {
-        return Err(Box::new(std::io::Error::other("Failed to initialize NSM")));
+        return Err(AttestationProviderError::Nitro(
+            "failed to initialize NSM".into(),
+        ));
     }
     let _guard = NsmGuard(fd);
 
     let request = Request::Attestation {
         user_data: Some(From::from(user_data.to_vec())),
-        nonce: Some(From::from(handshake_hash.to_vec())),
+        nonce: Some(From::from(nonce.to_vec())),
         public_key: None,
     };
 
     let response = match nsm_process_request(fd, request) {
         Response::Attestation { document } => document,
         Response::Error(error) => {
-            return Err(Box::new(std::io::Error::other(format!(
-                "Unexpected response from NSM: {error:?}"
-            ))));
+            return Err(AttestationProviderError::Nitro(format!(
+                "unexpected response from NSM: {error:?}"
+            )));
         }
         _ => {
-            return Err(Box::new(std::io::Error::other(
-                "Unexpected response from NSM",
-            )));
+            return Err(AttestationProviderError::Nitro(
+                "unexpected response from NSM".into(),
+            ));
         }
     };
 
     Ok(response)
+}
+
+fn ensure_binding_domain(
+    binding: &AttestationBinding,
+    expected: &'static str,
+) -> Result<(), AttestationProviderError> {
+    if binding.domain != expected {
+        return Err(AttestationProviderError::WrongBindingDomain {
+            actual: binding.domain.clone(),
+            expected: expected.to_string(),
+        });
+    }
+    Ok(())
+}
+
+/// Canonical SEV-SNP `REPORT_DATA` request bytes for local attestation.
+pub fn sev_snp_report_data_for_binding(
+    binding: &AttestationBinding,
+) -> Result<[u8; 64], AttestationProviderError> {
+    ensure_binding_domain(binding, SEV_SNP_SESSION_BINDING_DOMAIN)?;
+    Ok(sev_snp_session_report_data(&binding.material))
+}
+
+#[cfg(feature = "sev-snp")]
+fn sev_snp_cert_chain_from_table(
+    entries: Vec<sev::firmware::host::CertTableEntry>,
+) -> Result<SevSnpCertChain, AttestationProviderError> {
+    use sev::firmware::host::CertType;
+
+    let mut ark = None;
+    let mut ask = None;
+    let mut vcek = None;
+
+    for entry in entries {
+        match entry.cert_type {
+            CertType::ARK => ark = Some(entry.data),
+            CertType::ASK => ask = Some(entry.data),
+            CertType::VCEK => vcek = Some(entry.data),
+            _ => {}
+        }
+    }
+
+    Ok(SevSnpCertChain {
+        ark: ark.ok_or_else(|| missing_sev_snp_cert("ARK"))?,
+        ask: ask.ok_or_else(|| missing_sev_snp_cert("ASK"))?,
+        vcek: vcek.ok_or_else(|| missing_sev_snp_cert("VCEK"))?,
+    })
+}
+
+#[cfg(feature = "sev-snp")]
+fn missing_sev_snp_cert(name: &str) -> AttestationProviderError {
+    AttestationProviderError::SevSnp(format!(
+        "extended report did not include {name} certificate"
+    ))
 }
 
 /// Produce a chain-link attestation document.
@@ -58,4 +289,94 @@ pub fn get_chain_attestation(
     nonce: &[u8; 32],
 ) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     get_attestation_with_data(nonce, user_data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use enclavia_protocol::attestation::{
+        AttestationVerifier, ExpectedIdentity, FakeSevSnpVerifier, VerifiedIdentity,
+    };
+
+    fn hh() -> Vec<u8> {
+        (0u8..32).collect()
+    }
+
+    #[test]
+    fn sev_snp_report_data_for_binding_uses_canonical_rule() {
+        let binding = AttestationBinding::new(SEV_SNP_SESSION_BINDING_DOMAIN, hh());
+        assert_eq!(
+            sev_snp_report_data_for_binding(&binding).unwrap(),
+            sev_snp_session_report_data(&hh())
+        );
+    }
+
+    #[test]
+    fn sev_snp_report_data_for_binding_rejects_wrong_domain() {
+        let binding = AttestationBinding::new(NITRO_NSM_HANDSHAKE_BINDING_DOMAIN, hh());
+        let err = sev_snp_report_data_for_binding(&binding).unwrap_err();
+        assert!(
+            matches!(err, AttestationProviderError::WrongBindingDomain { .. }),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn nitro_provider_rejects_wrong_binding_domain_before_opening_device() {
+        let binding = AttestationBinding::new(SEV_SNP_SESSION_BINDING_DOMAIN, hh());
+        let err = NitroNsmProvider
+            .evidence(AttestationRequest {
+                binding: &binding,
+                user_data: &[0u8; 32],
+            })
+            .unwrap_err();
+        assert!(
+            matches!(err, AttestationProviderError::WrongBindingDomain { .. }),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn fake_sev_snp_provider_builds_verifiable_bound_evidence() {
+        let binding = AttestationBinding::new(SEV_SNP_SESSION_BINDING_DOMAIN, hh());
+        let provider = FakeSevSnpProvider::new(vec![0x51; 48]);
+        let evidence = provider
+            .evidence(AttestationRequest {
+                binding: &binding,
+                user_data: &[0u8; 32],
+            })
+            .expect("fake evidence");
+        let expected = ExpectedIdentity::SevSnp {
+            measurement: vec![0x51; 48],
+            guest_policy: 0x30000,
+            minimum_tcb: SevSnpTcb {
+                boot_loader: 3,
+                tee: 3,
+                snp: 3,
+                microcode: 3,
+            },
+            id_key_digest: None,
+            author_key_digest: None,
+        };
+
+        let verified = FakeSevSnpVerifier::debug()
+            .verify(&evidence, &expected, &binding)
+            .expect("verify fake evidence");
+
+        assert!(matches!(verified, VerifiedIdentity::SevSnp { .. }));
+    }
+
+    #[cfg(all(feature = "sev-snp", target_os = "linux"))]
+    #[test]
+    #[ignore = "requires /dev/sev-guest in an SEV-SNP guest"]
+    fn real_sev_snp_provider_fetches_report_when_device_exists() {
+        let binding = AttestationBinding::new(SEV_SNP_SESSION_BINDING_DOMAIN, hh());
+        let evidence = SevSnpGuestProvider::new()
+            .evidence(AttestationRequest {
+                binding: &binding,
+                user_data: &[],
+            })
+            .expect("fetch SEV-SNP evidence");
+        assert!(matches!(evidence, Evidence::SevSnp { .. }));
+    }
 }

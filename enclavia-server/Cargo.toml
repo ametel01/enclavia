@@ -16,6 +16,7 @@ enclavia-protocol = { path = "../enclavia-protocol" }
 tokio = { workspace = true, features = ["sync"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
+thiserror.workspace = true
 ciborium.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -30,11 +31,18 @@ tokio-vsock = { workspace = true }
 # Re-enable the `nix` feature: enclavia-server is the one place that
 # actually drives `/dev/nsm` to produce attestations.
 aws-nitro-enclaves-nsm-api = { workspace = true, features = ["nix"] }
+sev = { workspace = true, optional = true }
+
+[features]
+default = []
+sev-snp = ["dep:sev"]
+test-utils = ["enclavia-protocol/test-utils"]
 
 [[bin]]
 name = "enclavia-server"
 path = "src/main.rs"
 
 [dev-dependencies]
+enclavia-protocol = { path = "../enclavia-protocol", features = ["test-utils"] }
 uuid = { workspace = true }
 chrono = { workspace = true }

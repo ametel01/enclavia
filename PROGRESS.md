@@ -6,7 +6,7 @@ Additional context: `/Users/alexmetelli/source/sev-snp-enclavia-brainstorm/READM
 
 ## Status
 
-Current status: Step 7 complete; Step 8 is next.
+Current status: Step 8 complete; Step 9 is next.
 
 ## Step Checklist
 
@@ -18,11 +18,39 @@ Current status: Step 7 complete; Step 8 is next.
 - [x] Step 5: Expose TEE Identity Selection in SDK and Demo Server Flow
 - [x] Step 6: Add SEV-SNP Policy Input to CLI and Config Surfaces
 - [x] Step 7: Spike Real SEV-SNP Report Verification
-- [ ] Step 8: Add SEV-SNP Guest Attestation Provider
+- [x] Step 8: Add SEV-SNP Guest Attestation Provider
 - [ ] Step 9: Document and Script Real Hardware Bring-Up
 - [ ] Step 10: Build the Minimal Runtime Prototype
 
 ## Update Log
+
+### 2026-06-19 - Step 8: Add SEV-SNP Guest Attestation Provider
+
+Completed:
+- Added an in-enclave `AttestationProvider` abstraction in `enclavia-server` for local evidence generation.
+- Added `NitroNsmProvider` and routed the existing `get_attestation_with_data` / `get_chain_attestation` wrappers through it without changing their public signatures or raw Nitro output.
+- Added a `sev-snp` feature on `enclavia-server` and a Linux-only `SevSnpGuestProvider` that opens `/dev/sev-guest`, requests an extended SEV-SNP report through VirTEE `sev`, fills `REPORT_DATA` with the canonical session binding, and maps ARK/ASK/VCEK table entries into `Evidence::SevSnp`.
+- Added a test/debug `FakeSevSnpProvider` for provider-level request construction tests without `/dev/sev-guest`.
+- Added provider tests for canonical `REPORT_DATA`, wrong-domain rejection before device access, fake SEV-SNP evidence generation, and an ignored real-device fetch test for SEV-SNP guests.
+
+Validation:
+- `rustfmt --edition 2024 enclavia-server/src/attestation.rs`: passed.
+- `git diff --check`: passed.
+- `cargo metadata --no-deps --format-version 1`: passed.
+- `cargo test -p enclavia-protocol`: passed, 103 tests, 1 ignored fixture test.
+- `cargo check -p enclavia --features test-utils`: passed.
+- `rustc --edition=2024 --crate-type=lib enclavia-server/src/attestation.rs --emit=metadata`: parsed the module, then failed at dependency resolution because direct `rustc` was intentionally run without Cargo `--extern` wiring.
+- `cargo test -p enclavia-server --no-run`: blocked on this macOS host by the existing transitive `vsock` crate failure.
+- `cargo check -p enclavia-server --features sev-snp --target x86_64-unknown-linux-gnu`: blocked because this local shell lacks `x86_64-linux-gnu-gcc` for transitive `ring` build scripts.
+- The ignored real provider test was not run because this local machine is not an SEV-SNP guest with `/dev/sev-guest`.
+- Full plan gates remain blocked in this local shell because `nix` is not installed and direct macOS workspace/synchronizer builds fail on Linux-only vsock dependencies, as recorded in earlier steps.
+
+Commit:
+- Step 7 commit: `8b5f39d feat(protocol): verify real sev-snp reports`.
+- This step is committed as `feat(runtime): add sev-snp guest attestation provider`.
+
+Next step:
+- Step 9: Document and Script Real Hardware Bring-Up.
 
 ### 2026-06-19 - Step 7: Spike Real SEV-SNP Report Verification
 
