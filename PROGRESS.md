@@ -6,7 +6,7 @@ Additional context: `/Users/alexmetelli/source/sev-snp-enclavia-brainstorm/READM
 
 ## Status
 
-Current status: Step 4 complete; Step 5 is next.
+Current status: Step 5 complete; Step 6 is next.
 
 ## Step Checklist
 
@@ -15,7 +15,7 @@ Current status: Step 4 complete; Step 5 is next.
 - [x] Step 2: Introduce Substrate-Neutral Attestation Types
 - [x] Step 3: Move Nitro Verification Behind the New Interface
 - [x] Step 4: Add Fake SEV-SNP Evidence and Verifier
-- [ ] Step 5: Expose TEE Identity Selection in SDK and Demo Server Flow
+- [x] Step 5: Expose TEE Identity Selection in SDK and Demo Server Flow
 - [ ] Step 6: Add SEV-SNP Policy Input to CLI and Config Surfaces
 - [ ] Step 7: Spike Real SEV-SNP Report Verification
 - [ ] Step 8: Add SEV-SNP Guest Attestation Provider
@@ -23,6 +23,35 @@ Current status: Step 4 complete; Step 5 is next.
 - [ ] Step 10: Build the Minimal Runtime Prototype
 
 ## Update Log
+
+### 2026-06-19 - Step 5: Expose TEE Identity Selection in SDK and Demo Server Flow
+
+Completed:
+- Added a versioned attestation evidence envelope for carrying typed Nitro or SEV-SNP evidence through the existing `ServerMessage::Attestation.data` bytes field while preserving legacy raw Nitro document compatibility.
+- Added `ClientBuilder::expected_identity(ExpectedIdentity)` and kept `ClientBuilder::pcrs(Pcrs)` as the Nitro compatibility path.
+- Defaulted SDK connections to the existing empty-PCR Nitro policy when no explicit identity is supplied.
+- Routed SDK attestation verification through typed `ExpectedIdentity` policies and substrate-specific binding domains.
+- Re-exported `ExpectedIdentity` from the SDK crate.
+- Added SDK `test-utils` feature wiring to enable fake SEV-SNP verifier coverage.
+- Added integration tests for a fake SEV-SNP GET request, measurement mismatch rejection, and session replay rejection without disrupting existing Nitro/PCR upgrade coverage.
+
+Validation:
+- `rustfmt --edition 2024 enclavia-protocol/src/lib.rs enclavia/src/client.rs enclavia/src/lib.rs enclavia/tests/upgrade.rs`: passed.
+- `cargo test -p enclavia-protocol`: passed, 99 tests.
+- `cargo test -p enclavia-protocol --features test-utils`: passed, 99 tests.
+- `cargo test -p enclavia --tests`: passed, 3 tests.
+- `cargo test -p enclavia --features test-utils --tests`: passed, 6 tests.
+- `cargo check -p enclavia`: passed.
+- `cargo check -p enclavia --features test-utils`: passed.
+- `cargo fmt --all -- --check`: failed on broad pre-existing workspace formatting drift outside this step's touched files.
+- Full plan gates remain blocked in this local shell because `nix` is not installed and direct macOS workspace/synchronizer builds fail on the Linux-vsock dependency, as recorded in Step 1 and Step 3.
+
+Commit:
+- Step 4 commit: `7018fbe feat(protocol): add fake sev-snp verifier`.
+- This step is committed as `feat(sdk): support typed tee identity policies`.
+
+Next step:
+- Step 6: Add SEV-SNP Policy Input to CLI and Config Surfaces.
 
 ### 2026-06-19 - Step 4: Add Fake SEV-SNP Evidence and Verifier
 

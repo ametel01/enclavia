@@ -8,11 +8,15 @@
 
 use std::time::Duration;
 
+#[cfg(feature = "test-utils")]
+use enclavia::ExpectedIdentity;
 use enclavia::{Client, Method, Pcrs};
 use enclavia_protocol::attestation::test_utils::FakeAttestation;
-use enclavia_protocol::{
-    perform_cbor_handshake_as_responder, ClientMessage, ServerMessage,
-};
+#[cfg(feature = "test-utils")]
+use enclavia_protocol::attestation::{SevSnpTcb, test_utils::FakeSevSnpEvidence};
+#[cfg(feature = "test-utils")]
+use enclavia_protocol::encode_attestation_evidence_envelope;
+use enclavia_protocol::{ClientMessage, ServerMessage, perform_cbor_handshake_as_responder};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -92,8 +96,7 @@ mod adapter {
                 Poll::Ready(Err(e)) => return Poll::Ready(Err(io::Error::other(e))),
                 Poll::Pending => return Poll::Pending,
             }
-            if let Err(e) = Pin::new(&mut self.ws)
-                .start_send(Message::Binary(buf.to_vec().into()))
+            if let Err(e) = Pin::new(&mut self.ws).start_send(Message::Binary(buf.to_vec().into()))
             {
                 return Poll::Ready(Err(io::Error::other(e)));
             }
@@ -122,9 +125,7 @@ mod adapter {
 type WsByteStream = adapter::WsBytes<tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>>;
 type Transport = enclavia_protocol::CborTransport<WsByteStream>;
 
-fn wrap_ws(
-    ws: tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
-) -> WsByteStream {
+fn wrap_ws(ws: tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>) -> WsByteStream {
     adapter::wrap(ws)
 }
 
@@ -177,6 +178,22 @@ fn matching_pcrs() -> Pcrs {
         pcr0: vec![0x11; 48],
         pcr1: vec![0x12; 48],
         pcr2: vec![0x13; 48],
+    }
+}
+
+#[cfg(feature = "test-utils")]
+fn sev_expected_identity(measurement: Vec<u8>) -> ExpectedIdentity {
+    ExpectedIdentity::SevSnp {
+        measurement,
+        guest_policy: 0x30000,
+        minimum_tcb: SevSnpTcb {
+            boot_loader: 3,
+            tee: 3,
+            snp: 3,
+            microcode: 3,
+        },
+        id_key_digest: None,
+        author_key_digest: None,
     }
 }
 
@@ -410,7 +427,9 @@ async fn upgrade_surfaces_non_101_as_error() {
         };
         t.send(&ServerMessage::StreamData {
             id,
-            payload: b"HTTP/1.1 400 Bad Request\r\nContent-Length: 3\r\nConnection: close\r\n\r\nnah".to_vec(),
+            payload:
+                b"HTTP/1.1 400 Bad Request\r\nContent-Length: 3\r\nConnection: close\r\n\r\nnah"
+                    .to_vec(),
         })
         .await
         .unwrap();
@@ -431,8 +450,140 @@ async fn upgrade_surfaces_non_101_as_error() {
         enclavia::Error::UpgradeFailed { status, head } => {
             assert_eq!(status, 400);
             assert!(head.starts_with(b"HTTP/1.1 400 Bad Request"));
-            assert!(head.ends_with(b"\r\n\r\n"), "head should stop at the double CRLF");
+            assert!(
+                head.ends_with(b"\r\n\r\n"),
+                "head should stop at the double CRLF"
+            );
         }
         other => panic!("unexpected error: {other:?}"),
     }
+}
+
+#[cfg(feature = "test-utils")]
+#[tokio::test]
+async fn fake_sev_snp_identity_get_request_succeeds() {
+    let measurement = vec![0x71; 48];
+    let expected_identity = sev_expected_identity(measurement.clone());
+    let url = spawn_test_server(move |mut t| {
+        let measurement = measurement.clone();
+        async move {
+            match t.receive::<ClientMessage>().await.unwrap() {
+                ClientMessage::RequestAttestation => {}
+                other => panic!("expected RequestAttestation, got {other:?}"),
+            }
+            let fake = FakeSevSnpEvidence::for_session(measurement, t.handshake_hash());
+            let data = encode_attestation_evidence_envelope(fake.evidence()).unwrap();
+            t.send(&ServerMessage::Attestation {
+                data,
+                control_nonce: [0u8; 32],
+            })
+            .await
+            .unwrap();
+
+            let id = match t.receive::<ClientMessage>().await.unwrap() {
+                ClientMessage::Data { id, payload } => {
+                    assert!(
+                        payload.starts_with(b"GET /sev-snp HTTP/1.1"),
+                        "request did not start with GET /sev-snp: {:?}",
+                        String::from_utf8_lossy(&payload)
+                    );
+                    id
+                }
+                other => panic!("expected Data request, got {other:?}"),
+            };
+
+            t.send(&ServerMessage::Data {
+                id,
+                payload: b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec(),
+            })
+            .await
+            .unwrap();
+        }
+    })
+    .await;
+
+    let client = Client::builder(&url)
+        .debug_mode(true)
+        .expected_identity(expected_identity)
+        .build()
+        .await
+        .expect("client connect");
+    let response = client
+        .get("/sev-snp")
+        .send()
+        .await
+        .expect("request through tunnel");
+
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.bytes(), b"ok");
+}
+
+#[cfg(feature = "test-utils")]
+#[tokio::test]
+async fn fake_sev_snp_identity_rejects_measurement_mismatch() {
+    let url = spawn_test_server(|mut t| async move {
+        match t.receive::<ClientMessage>().await.unwrap() {
+            ClientMessage::RequestAttestation => {}
+            other => panic!("expected RequestAttestation, got {other:?}"),
+        }
+        let fake = FakeSevSnpEvidence::for_session(vec![0x72; 48], t.handshake_hash());
+        let data = encode_attestation_evidence_envelope(fake.evidence()).unwrap();
+        t.send(&ServerMessage::Attestation {
+            data,
+            control_nonce: [0u8; 32],
+        })
+        .await
+        .unwrap();
+    })
+    .await;
+
+    let err = match Client::builder(&url)
+        .debug_mode(true)
+        .expected_identity(sev_expected_identity(vec![0x73; 48]))
+        .build()
+        .await
+    {
+        Ok(_) => panic!("measurement mismatch should reject"),
+        Err(err) => err,
+    };
+
+    assert!(matches!(err, enclavia::Error::Attestation(_)), "{err}");
+}
+
+#[cfg(feature = "test-utils")]
+#[tokio::test]
+async fn fake_sev_snp_identity_rejects_session_replay() {
+    let measurement = vec![0x74; 48];
+    let expected_identity = sev_expected_identity(measurement.clone());
+    let url = spawn_test_server(move |mut t| {
+        let measurement = measurement.clone();
+        async move {
+            match t.receive::<ClientMessage>().await.unwrap() {
+                ClientMessage::RequestAttestation => {}
+                other => panic!("expected RequestAttestation, got {other:?}"),
+            }
+            let replayed_hash = vec![0xabu8; 32];
+            let fake = FakeSevSnpEvidence::for_session(measurement, &replayed_hash);
+            let data = encode_attestation_evidence_envelope(fake.evidence()).unwrap();
+            t.send(&ServerMessage::Attestation {
+                data,
+                control_nonce: [0u8; 32],
+            })
+            .await
+            .unwrap();
+        }
+    })
+    .await;
+
+    let err = match Client::builder(&url)
+        .debug_mode(true)
+        .expected_identity(expected_identity)
+        .build()
+        .await
+    {
+        Ok(_) => panic!("session replay should reject"),
+        Err(err) => err,
+    };
+
+    assert!(matches!(err, enclavia::Error::Attestation(_)), "{err}");
 }

@@ -9,6 +9,7 @@ description = "Encrypted HTTP client SDK for the Enclavia enclave runtime: Noise
 [features]
 default = []
 json = ["serde_json"]
+test-utils = ["enclavia-protocol/test-utils"]
 
 [dependencies]
 # enclavia-protocol owns the shared attestation verifier. The SDK uses

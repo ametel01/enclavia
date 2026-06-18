@@ -7,12 +7,17 @@ use tracing::info;
 use url::Url;
 
 use crate::error::Error;
-use enclavia_protocol::attestation::{self, Pcrs};
 use crate::http::{self, Method};
 use crate::noise;
 use crate::request::RequestBuilder;
 use crate::stream::UpgradedStream;
 use crate::transport::{self, OutboundCommand};
+#[cfg(feature = "test-utils")]
+use enclavia_protocol::attestation::FakeSevSnpVerifier;
+use enclavia_protocol::attestation::{
+    AttestationBinding, AttestationVerifier, Evidence, ExpectedIdentity,
+    NITRO_NSM_HANDSHAKE_BINDING_DOMAIN, NitroVerifier, Pcrs, SEV_SNP_SESSION_BINDING_DOMAIN,
+};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 
@@ -155,10 +160,10 @@ impl Client {
                 Some(pair) => break pair,
                 None => {
                     if head_buf.len() >= MAX_UPGRADE_HEAD {
-                        let _ = self
-                            .inner
-                            .cmd_tx
-                            .try_send(OutboundCommand::StreamClose { id, half: StreamHalf::Both });
+                        let _ = self.inner.cmd_tx.try_send(OutboundCommand::StreamClose {
+                            id,
+                            half: StreamHalf::Both,
+                        });
                         return Err(Error::HttpParse(format!(
                             "response head exceeded {MAX_UPGRADE_HEAD} bytes before \\r\\n\\r\\n"
                         )));
@@ -179,10 +184,10 @@ impl Client {
             // verbatim so the caller can decide what to do. Dropping `stream`
             // here is incidental: its Drop fires a StreamClose{Both} too, but
             // we send one eagerly so the close races the head into the wire.
-            let _ = self
-                .inner
-                .cmd_tx
-                .try_send(OutboundCommand::StreamClose { id, half: StreamHalf::Both });
+            let _ = self.inner.cmd_tx.try_send(OutboundCommand::StreamClose {
+                id,
+                half: StreamHalf::Both,
+            });
             // Truncate the buffer to the head so callers only see what the
             // workload produced as its HTTP response, not any trailing body.
             head_buf.truncate(head_len);
@@ -254,7 +259,10 @@ impl Client {
     ) -> Result<(), Error> {
         self.inner
             .cmd_tx
-            .send(OutboundCommand::Request { payload, response_tx })
+            .send(OutboundCommand::Request {
+                payload,
+                response_tx,
+            })
             .await
             .map_err(|_| Error::ConnectionClosed)
     }
@@ -263,7 +271,7 @@ impl Client {
 /// Builder for configuring and establishing a [`Client`] connection.
 pub struct ClientBuilder {
     url: String,
-    pcrs: Option<Pcrs>,
+    expected_identity: Option<ExpectedIdentity>,
     debug_mode: bool,
     extra_headers: Vec<(String, String)>,
 }
@@ -272,7 +280,7 @@ impl ClientBuilder {
     fn new(url: &str) -> Self {
         Self {
             url: url.to_string(),
-            pcrs: None,
+            expected_identity: None,
             debug_mode: false,
             extra_headers: Vec::new(),
         }
@@ -280,7 +288,13 @@ impl ClientBuilder {
 
     /// Set the expected PCR values for attestation verification.
     pub fn pcrs(mut self, pcrs: Pcrs) -> Self {
-        self.pcrs = Some(pcrs);
+        self.expected_identity = Some(ExpectedIdentity::Nitro { pcrs });
+        self
+    }
+
+    /// Set the expected TEE identity policy for attestation verification.
+    pub fn expected_identity(mut self, expected_identity: ExpectedIdentity) -> Self {
+        self.expected_identity = Some(expected_identity);
         self
     }
 
@@ -300,11 +314,7 @@ impl ClientBuilder {
     /// forwarding to the router), so most callers don't need this. The
     /// localhost end-to-end test harness, which bypasses nginx and points the
     /// SDK directly at the router, uses it to inject `X-Enclave-Host` itself.
-    pub fn header(
-        mut self,
-        name: impl Into<String>,
-        value: impl Into<String>,
-    ) -> Self {
+    pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.extra_headers.push((name.into(), value.into()));
         self
     }
@@ -312,14 +322,17 @@ impl ClientBuilder {
     /// Build the client: connect, handshake, verify attestation, and start the
     /// background transport task.
     pub async fn build(self) -> Result<Client, Error> {
-        let pcrs = self.pcrs.unwrap_or(Pcrs {
-            pcr0: Vec::new(),
-            pcr1: Vec::new(),
-            pcr2: Vec::new(),
-        });
+        let expected_identity = self
+            .expected_identity
+            .unwrap_or_else(|| ExpectedIdentity::Nitro {
+                pcrs: Pcrs {
+                    pcr0: Vec::new(),
+                    pcr1: Vec::new(),
+                    pcr2: Vec::new(),
+                },
+            });
 
-        let parsed_url =
-            Url::parse(&self.url).map_err(|e| Error::InvalidUrl(e.to_string()))?;
+        let parsed_url = Url::parse(&self.url).map_err(|e| Error::InvalidUrl(e.to_string()))?;
         let host = parsed_url
             .host_str()
             .ok_or_else(|| Error::InvalidUrl("Missing host".into()))?
@@ -344,9 +357,11 @@ impl ClientBuilder {
             .map_err(|e| Error::InvalidUrl(e.to_string()))?;
         for (name, value) in &self.extra_headers {
             let header_name: tokio_tungstenite::tungstenite::http::HeaderName =
-                name.parse().map_err(|e: tokio_tungstenite::tungstenite::http::header::InvalidHeaderName| {
-                    Error::InvalidUrl(format!("invalid header name {name:?}: {e}"))
-                })?;
+                name.parse().map_err(
+                    |e: tokio_tungstenite::tungstenite::http::header::InvalidHeaderName| {
+                        Error::InvalidUrl(format!("invalid header name {name:?}: {e}"))
+                    },
+                )?;
             let header_value = HeaderValue::from_str(value).map_err(|e| {
                 Error::InvalidUrl(format!("invalid header value for {name:?}: {e}"))
             })?;
@@ -356,30 +371,27 @@ impl ClientBuilder {
         info!("WebSocket connected");
 
         // 2. Noise handshake
-        let (mut transport, handshake_hash) =
-            noise::perform_handshake(&mut ws).await?;
+        let (mut transport, handshake_hash) = noise::perform_handshake(&mut ws).await?;
 
         // 3. Request and verify attestation
-        let attestation_response: ServerMessage =
-            transport::send_and_receive(
-                &mut ws,
-                &mut transport,
-                &ClientMessage::RequestAttestation,
-            )
-            .await?;
+        let attestation_response: ServerMessage = transport::send_and_receive(
+            &mut ws,
+            &mut transport,
+            &ClientMessage::RequestAttestation,
+        )
+        .await?;
 
         let attestation_data = match attestation_response {
             ServerMessage::Attestation { data, .. } => data,
             _ => return Err(Error::UnexpectedMessage),
         };
 
-        attestation::verify_against(
+        verify_attestation(
             &attestation_data,
             &handshake_hash,
-            &pcrs,
+            &expected_identity,
             self.debug_mode,
-        )
-        .map_err(|e| Error::Attestation(e.to_string()))?;
+        )?;
         info!("Attestation verified");
 
         // 4. Spawn background transport task
@@ -390,4 +402,54 @@ impl ClientBuilder {
             inner: Arc::new(ClientInner { cmd_tx, host }),
         })
     }
+}
+
+fn verify_attestation(
+    attestation_data: &[u8],
+    handshake_hash: &[u8],
+    expected_identity: &ExpectedIdentity,
+    debug_mode: bool,
+) -> Result<(), Error> {
+    let evidence = enclavia_protocol::decode_attestation_evidence_envelope(attestation_data)
+        .map_err(|e| Error::Attestation(e.to_string()))?
+        .unwrap_or_else(|| Evidence::NitroNsm {
+            document: attestation_data.to_vec(),
+        });
+
+    match expected_identity {
+        ExpectedIdentity::Nitro { .. } => {
+            let binding =
+                AttestationBinding::new(NITRO_NSM_HANDSHAKE_BINDING_DOMAIN, handshake_hash);
+            NitroVerifier::new(debug_mode)
+                .verify(&evidence, expected_identity, &binding)
+                .map(|_| ())
+                .map_err(|e| Error::Attestation(e.to_string()))
+        }
+        ExpectedIdentity::SevSnp { .. } => {
+            let binding = AttestationBinding::new(SEV_SNP_SESSION_BINDING_DOMAIN, handshake_hash);
+            verify_sev_snp_attestation(&evidence, expected_identity, &binding, debug_mode)
+        }
+    }
+}
+
+fn verify_sev_snp_attestation(
+    evidence: &Evidence,
+    expected_identity: &ExpectedIdentity,
+    binding: &AttestationBinding,
+    debug_mode: bool,
+) -> Result<(), Error> {
+    #[cfg(feature = "test-utils")]
+    {
+        if debug_mode {
+            return FakeSevSnpVerifier::debug()
+                .verify(evidence, expected_identity, binding)
+                .map(|_| ())
+                .map_err(|e| Error::Attestation(e.to_string()));
+        }
+    }
+
+    let _ = (evidence, expected_identity, binding, debug_mode);
+    Err(Error::Attestation(
+        "SEV-SNP attestation verification is not available in this build".into(),
+    ))
 }

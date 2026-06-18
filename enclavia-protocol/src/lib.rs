@@ -11,6 +11,43 @@ pub use noise::*;
 
 use serde::{Deserialize, Serialize};
 
+/// Prefix for `ServerMessage::Attestation.data` when it carries a versioned
+/// evidence envelope instead of legacy raw Nitro NSM document bytes.
+pub const ATTESTATION_EVIDENCE_ENVELOPE_MAGIC: &[u8] = b"enclavia/attestation/evidence/v1\0";
+
+/// Versioned attestation evidence envelope carried inside the existing
+/// `ServerMessage::Attestation.data` byte field.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttestationEvidenceEnvelope {
+    pub evidence: attestation::Evidence,
+}
+
+/// Encode a versioned attestation evidence envelope.
+pub fn encode_attestation_evidence_envelope(
+    evidence: attestation::Evidence,
+) -> Result<Vec<u8>, ciborium::ser::Error<std::io::Error>> {
+    let mut cbor = Vec::new();
+    ciborium::into_writer(&AttestationEvidenceEnvelope { evidence }, &mut cbor)?;
+
+    let mut out = Vec::with_capacity(ATTESTATION_EVIDENCE_ENVELOPE_MAGIC.len() + cbor.len());
+    out.extend_from_slice(ATTESTATION_EVIDENCE_ENVELOPE_MAGIC);
+    out.extend_from_slice(&cbor);
+    Ok(out)
+}
+
+/// Decode a versioned attestation evidence envelope.
+///
+/// Returns `Ok(None)` when `data` is legacy raw Nitro attestation bytes.
+pub fn decode_attestation_evidence_envelope(
+    data: &[u8],
+) -> Result<Option<attestation::Evidence>, ciborium::de::Error<std::io::Error>> {
+    let Some(cbor) = data.strip_prefix(ATTESTATION_EVIDENCE_ENVELOPE_MAGIC) else {
+        return Ok(None);
+    };
+    let envelope: AttestationEvidenceEnvelope = ciborium::from_reader(cbor)?;
+    Ok(Some(envelope.evidence))
+}
+
 /// Messages sent from the client to the enclave server.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
@@ -451,6 +488,26 @@ mod tests {
             ServerMessage::ControlNonce { nonce: got } => assert_eq!(got, nonce),
             _ => panic!("wrong variant"),
         }
+    }
+
+    #[test]
+    fn attestation_evidence_envelope_round_trips_and_preserves_legacy_bytes() {
+        let legacy = b"raw nitro document";
+        assert!(
+            decode_attestation_evidence_envelope(legacy)
+                .unwrap()
+                .is_none()
+        );
+
+        let evidence = attestation::Evidence::NitroNsm {
+            document: vec![0xde, 0xad, 0xbe, 0xef],
+        };
+        let encoded = encode_attestation_evidence_envelope(evidence.clone()).unwrap();
+        assert!(encoded.starts_with(ATTESTATION_EVIDENCE_ENVELOPE_MAGIC));
+        assert_eq!(
+            decode_attestation_evidence_envelope(&encoded).unwrap(),
+            Some(evidence)
+        );
     }
 
     /// Exact JSON field-name shape lock for `ControlCommand::PrepareUpgrade`.
