@@ -8,4 +8,5 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Added
 
+- Document the current Nitro attestation compatibility surface for the SEV-SNP backend work.
 - Establish progress and changelog tracking for the SEV-SNP implementation plan.

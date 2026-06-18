@@ -6,12 +6,12 @@ Additional context: `/Users/alexmetelli/source/sev-snp-enclavia-brainstorm/READM
 
 ## Status
 
-Current status: Step 0 complete; Step 1 is next.
+Current status: Step 1 complete; Step 2 is next.
 
 ## Step Checklist
 
 - [x] Step 0: Progress and Changelog Tracking Setup
-- [ ] Step 1: Baseline Quality Gate Run and Nitro Surface Map
+- [x] Step 1: Baseline Quality Gate Run and Nitro Surface Map
 - [ ] Step 2: Introduce Substrate-Neutral Attestation Types
 - [ ] Step 3: Move Nitro Verification Behind the New Interface
 - [ ] Step 4: Add Fake SEV-SNP Evidence and Verifier
@@ -23,6 +23,29 @@ Current status: Step 0 complete; Step 1 is next.
 - [ ] Step 10: Build the Minimal Runtime Prototype
 
 ## Update Log
+
+### 2026-06-19 - Step 1: Baseline Quality Gate Run and Nitro Surface Map
+
+Completed:
+- Attempted the planned Nix-wrapped baseline quality gate before implementation work.
+- Recorded that this local shell cannot run the exact CI commands because `nix` is not installed.
+- Ran the closest local Cargo fallback checks that can run from this macOS host.
+- Added `docs/sev-snp-nitro-surface.md` covering the Nitro verifier, protocol wire shape, SDK path, server NSM provider, chain-init NSM path, synchronizer attestation paths, Nix EIF assumptions, and CI/e2e gates.
+- No code behavior was changed.
+
+Validation:
+- `nix develop --command cargo fmt --all -- --check`: blocked; `nix` command not found.
+- `cargo fmt --all -- --check`: failed before Step 1 edits with existing formatting diffs across Rust source files.
+- `cargo build --workspace`: failed before Step 1 edits on macOS while compiling the transitive Linux-vsock crate (`VMADDR_CID_LOCAL`, `VsockAddr`, `SOCK_CLOEXEC`, `accept4`, and `sockaddr_vm.svm_zero` unavailable).
+- `test -f docs/sev-snp-nitro-surface.md`: passed.
+- `rg` check for all Step 1 required Nitro surface paths in `docs/sev-snp-nitro-surface.md`: passed.
+
+Commit:
+- Step 0 commit: `eb2c0d1 chore: add sev-snp planning trackers`.
+- This step is committed as `docs: map nitro attestation surfaces`.
+
+Next step:
+- Step 2: Introduce Substrate-Neutral Attestation Types.
 
 ### 2026-06-19 - Step 0: Progress and Changelog Tracking Setup
 
