@@ -8,6 +8,13 @@ enclavia push myapp:v1                           # build/tag/push into <handle>/
 enclavia enclave create --image myapp:v1 \
     --egress-allow api.openai.com:443 \
     --egress-resolver 1.1.1.1
+enclavia enclave create --tee sev-snp \
+    --sev-snp-measurement <48-byte-hex> \
+    --sev-snp-guest-policy 0x30000 \
+    --sev-snp-min-boot-loader 3 \
+    --sev-snp-min-tee 3 \
+    --sev-snp-min-snp 3 \
+    --sev-snp-min-microcode 3
 enclavia enclave list
 enclavia enclave status <id>
 enclavia enclave stop <id>
@@ -20,6 +27,12 @@ Configuration:
 
 - `~/.config/enclavia/` holds credentials and config.
 - `ENCLAVIA_BACKEND_URL` overrides the API endpoint (defaults to `https://api.beta.enclavia.io`). Useful when running against a local dev backend.
+
+TEE identity policy inputs:
+
+- Omit `--tee` to keep the existing hosted Nitro behavior.
+- Use `--tee nitro` with optional `--nitro-pcr0`, `--nitro-pcr1`, and `--nitro-pcr2` hex values to represent an explicit Nitro PCR policy.
+- Use `--tee sev-snp` with `--sev-snp-measurement`, `--sev-snp-guest-policy`, and all four `--sev-snp-min-*` TCB fields. Optional `--sev-snp-id-key-digest` and `--sev-snp-author-key-digest` fields are 48-byte hex digests.
 
 Also exposes a library face (`enclavia_cli::{api, commands, config}`) that other tools consume. The closed-source MCP server wraps these as MCP tools so Claude can drive the same operations from the chat.
 

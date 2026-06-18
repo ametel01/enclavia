@@ -67,6 +67,49 @@ pub struct StagedPushEntry {
     pub image: String,
 }
 
+/// Hex-encoded expected TEE identity policy supplied by the CLI.
+///
+/// This is intentionally string-based: CLI/config users type measurements
+/// and PCRs as hex, while the SDK/protocol verifier owns byte-oriented
+/// attestation types.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum TeeIdentityPolicy {
+    Nitro {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pcrs: Option<NitroPcrPolicy>,
+    },
+    SevSnp {
+        measurement: String,
+        guest_policy: u64,
+        minimum_tcb: SevSnpTcbPolicy,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        id_key_digest: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        author_key_digest: Option<String>,
+    },
+}
+
+/// Nitro PCR policy in the same casing used by nitro-cli `pcr.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct NitroPcrPolicy {
+    #[serde(rename = "PCR0")]
+    pub pcr0: String,
+    #[serde(rename = "PCR1")]
+    pub pcr1: String,
+    #[serde(rename = "PCR2")]
+    pub pcr2: String,
+}
+
+/// Minimum acceptable SEV-SNP platform TCB.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct SevSnpTcbPolicy {
+    pub boot_loader: u8,
+    pub tee: u8,
+    pub snp: u8,
+    pub microcode: u8,
+}
+
 /// Per-link record on the public upgrade chain (#47 phase 3a).
 ///
 /// The canonical wire spec now lives in `enclavia_protocol::chain`
@@ -174,9 +217,9 @@ impl ApiClient {
         if let Some(t) = &self.static_token {
             return Some(t.clone());
         }
-        self.creds.as_ref().map(|c| {
-            c.lock().expect("poisoned creds mutex").access_token.clone()
-        })
+        self.creds
+            .as_ref()
+            .map(|c| c.lock().expect("poisoned creds mutex").access_token.clone())
     }
 
     /// Refresh the access token using the stored refresh token (if any).
@@ -188,10 +231,7 @@ impl ApiClient {
             // `with_token` clients can't refresh — bubble up.
             return Err(CliError::Unauthorized);
         };
-        let snapshot = creds_lock
-            .lock()
-            .expect("poisoned creds mutex")
-            .clone();
+        let snapshot = creds_lock.lock().expect("poisoned creds mutex").clone();
         let new_creds = auth_cmd::refresh_credentials(&snapshot).await?;
         *creds_lock.lock().expect("poisoned creds mutex") = new_creds;
         Ok(())
@@ -272,7 +312,11 @@ impl ApiClient {
         // `?archived=all` mirrors the backend's filter: default behaviour is
         // to hide rows destroyed >30 minutes ago, the flag flips it to
         // returning everything (#67).
-        let path = if include_archived { "/enclaves?archived=all" } else { "/enclaves" };
+        let path = if include_archived {
+            "/enclaves?archived=all"
+        } else {
+            "/enclaves"
+        };
         self.request(reqwest::Method::GET, path).await
     }
 
@@ -287,10 +331,7 @@ impl ApiClient {
     /// push only ever maps to one enclave — the id is the natural scope.
     /// The push itself succeeds independently of this — callers should
     /// treat a notify failure as best-effort.
-    pub async fn notify_push(
-        &self,
-        enclave_id: &str,
-    ) -> Result<NotifyPushResponse, CliError> {
+    pub async fn notify_push(&self, enclave_id: &str) -> Result<NotifyPushResponse, CliError> {
         let body = serde_json::json!({ "enclave_id": enclave_id });
         self.request_with_body(reqwest::Method::POST, "/me/registry/push-notify", &body)
             .await
@@ -306,6 +347,31 @@ impl ApiClient {
         visibility: Option<&str>,
         egress_allowlist: Option<&serde_json::Value>,
         upgradable: bool,
+    ) -> Result<serde_json::Value, CliError> {
+        self.create_enclave_with_identity(
+            instance_type,
+            container_port,
+            storage_size_bytes,
+            name,
+            visibility,
+            egress_allowlist,
+            upgradable,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_enclave_with_identity(
+        &self,
+        instance_type: crate::InstanceTypeArg,
+        container_port: Option<u16>,
+        storage_size_bytes: Option<u64>,
+        name: Option<&str>,
+        visibility: Option<&str>,
+        egress_allowlist: Option<&serde_json::Value>,
+        upgradable: bool,
+        expected_identity: Option<&TeeIdentityPolicy>,
     ) -> Result<serde_json::Value, CliError> {
         let mut body = serde_json::json!({
             "instance_type": instance_type,
@@ -324,6 +390,10 @@ impl ApiClient {
         }
         if let Some(allow) = egress_allowlist {
             body["egress_allowlist"] = allow.clone();
+        }
+        if let Some(policy) = expected_identity {
+            body["expected_identity"] = serde_json::to_value(policy)
+                .map_err(|e| CliError::Other(format!("serialising TEE identity policy: {e}")))?;
         }
         // Only send `upgradable` when set, so the backend default
         // (currently `false`) governs the omitted case and we don't
@@ -344,12 +414,12 @@ impl ApiClient {
     /// backend route is unauthenticated (chain visibility is by design
     /// public), but we still go through `request` so refresh-on-401
     /// remains consistent if the route ever gains auth.
-    pub async fn get_enclave_chain(
-        &self,
-        id: &str,
-    ) -> Result<Vec<ChainLinkJson>, CliError> {
-        self.request(reqwest::Method::GET, &format!("/enclaves/{id}/upgrade-chain"))
-            .await
+    pub async fn get_enclave_chain(&self, id: &str) -> Result<Vec<ChainLinkJson>, CliError> {
+        self.request(
+            reqwest::Method::GET,
+            &format!("/enclaves/{id}/upgrade-chain"),
+        )
+        .await
     }
 
     pub async fn get_enclave_logs(&self, id: &str) -> Result<serde_json::Value, CliError> {
@@ -402,8 +472,11 @@ impl ApiClient {
         &self,
         enclave_id: &str,
     ) -> Result<Vec<enclavia_protocol::staging::StagedUpgradeJson>, CliError> {
-        self.request(reqwest::Method::GET, &format!("/enclaves/{enclave_id}/upgrades"))
-            .await
+        self.request(
+            reqwest::Method::GET,
+            &format!("/enclaves/{enclave_id}/upgrades"),
+        )
+        .await
     }
 
     /// Fetch a single staged upgrade by id.
@@ -464,8 +537,11 @@ impl ApiClient {
         &self,
         enclave_id: &str,
     ) -> Result<Vec<crate::commands::secrets::SecretSummary>, CliError> {
-        self.request(reqwest::Method::GET, &format!("/enclaves/{enclave_id}/secrets"))
-            .await
+        self.request(
+            reqwest::Method::GET,
+            &format!("/enclaves/{enclave_id}/secrets"),
+        )
+        .await
     }
 
     pub async fn create_secret(
@@ -498,11 +574,7 @@ impl ApiClient {
         .await
     }
 
-    pub async fn delete_secret(
-        &self,
-        enclave_id: &str,
-        name: &str,
-    ) -> Result<(), CliError> {
+    pub async fn delete_secret(&self, enclave_id: &str, name: &str) -> Result<(), CliError> {
         self.request_no_response(
             reqwest::Method::DELETE,
             &format!("/enclaves/{enclave_id}/secrets/{name}"),
@@ -553,7 +625,9 @@ async fn handle_response<T: DeserializeOwned>(resp: reqwest::Response) -> Result
     }
     if !status.is_success() {
         let body = resp.text().await.unwrap_or_default();
-        return Err(CliError::Other(format!("request failed ({status}): {body}")));
+        return Err(CliError::Other(format!(
+            "request failed ({status}): {body}"
+        )));
     }
     resp.json()
         .await

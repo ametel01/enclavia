@@ -1128,6 +1128,7 @@ dependencies = [
  "dirs",
  "enclavia-egress",
  "enclavia-protocol",
+ "hex",
  "open",
  "rand 0.8.6",
  "reqwest",

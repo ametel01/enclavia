@@ -21,6 +21,21 @@ enum InstanceTypeArg {
     Large,
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+enum TeeBackendArg {
+    Nitro,
+    SevSnp,
+}
+
+impl From<TeeBackendArg> for enclave_cmds::TeeBackend {
+    fn from(v: TeeBackendArg) -> Self {
+        match v {
+            TeeBackendArg::Nitro => Self::Nitro,
+            TeeBackendArg::SevSnp => Self::SevSnp,
+        }
+    }
+}
+
 impl From<InstanceTypeArg> for enclavia_cli::InstanceTypeArg {
     fn from(v: InstanceTypeArg) -> Self {
         match v {
@@ -168,6 +183,44 @@ enum EnclaveCmd {
         /// Immutable post-create.
         #[arg(long)]
         upgradable: bool,
+        /// Optional expected TEE identity policy backend. Omit to keep
+        /// current hosted Nitro behavior unchanged.
+        #[arg(long = "tee", value_name = "BACKEND")]
+        tee: Option<TeeBackendArg>,
+        /// Expected Nitro PCR0 as hex. Requires --tee nitro; if any
+        /// Nitro PCR is supplied, all PCR0/PCR1/PCR2 values are required.
+        #[arg(long = "nitro-pcr0", value_name = "HEX")]
+        nitro_pcr0: Option<String>,
+        /// Expected Nitro PCR1 as hex. Requires --tee nitro.
+        #[arg(long = "nitro-pcr1", value_name = "HEX")]
+        nitro_pcr1: Option<String>,
+        /// Expected Nitro PCR2 as hex. Requires --tee nitro.
+        #[arg(long = "nitro-pcr2", value_name = "HEX")]
+        nitro_pcr2: Option<String>,
+        /// Expected SEV-SNP launch measurement as 48-byte hex.
+        #[arg(long = "sev-snp-measurement", value_name = "HEX")]
+        sev_snp_measurement: Option<String>,
+        /// Expected SEV-SNP guest policy as decimal or 0x-prefixed hex.
+        #[arg(long = "sev-snp-guest-policy", value_name = "U64_OR_HEX")]
+        sev_snp_guest_policy: Option<String>,
+        /// Minimum acceptable SEV-SNP boot-loader TCB component.
+        #[arg(long = "sev-snp-min-boot-loader", value_name = "U8")]
+        sev_snp_min_boot_loader: Option<u8>,
+        /// Minimum acceptable SEV-SNP TEE TCB component.
+        #[arg(long = "sev-snp-min-tee", value_name = "U8")]
+        sev_snp_min_tee: Option<u8>,
+        /// Minimum acceptable SEV-SNP firmware TCB component.
+        #[arg(long = "sev-snp-min-snp", value_name = "U8")]
+        sev_snp_min_snp: Option<u8>,
+        /// Minimum acceptable SEV-SNP microcode TCB component.
+        #[arg(long = "sev-snp-min-microcode", value_name = "U8")]
+        sev_snp_min_microcode: Option<u8>,
+        /// Optional expected SEV-SNP ID key digest as 48-byte hex.
+        #[arg(long = "sev-snp-id-key-digest", value_name = "HEX")]
+        sev_snp_id_key_digest: Option<String>,
+        /// Optional expected SEV-SNP author key digest as 48-byte hex.
+        #[arg(long = "sev-snp-author-key-digest", value_name = "HEX")]
+        sev_snp_author_key_digest: Option<String>,
     },
     /// List your enclaves
     List {
@@ -312,10 +365,14 @@ async fn main() {
             AuthCmd::Login => run_login().await,
         },
         Command::Enclave { cmd } => run_enclave(cmd).await,
-        Command::Push { local_image, enclave_id } => push::push(&local_image, &enclave_id).await,
-        Command::Reproduce { enclave_id, upgrade } => {
-            run_reproduce(&enclave_id, upgrade.as_deref()).await
-        }
+        Command::Push {
+            local_image,
+            enclave_id,
+        } => push::push(&local_image, &enclave_id).await,
+        Command::Reproduce {
+            enclave_id,
+            upgrade,
+        } => run_reproduce(&enclave_id, upgrade.as_deref()).await,
         Command::Secret { cmd } => run_secret(cmd).await,
         Command::Upgrade { cmd } => run_upgrade(cmd).await,
     };
@@ -356,6 +413,18 @@ async fn run_enclave(cmd: EnclaveCmd) -> Result<(), CliError> {
             egress_resolver,
             egress_config,
             upgradable,
+            tee,
+            nitro_pcr0,
+            nitro_pcr1,
+            nitro_pcr2,
+            sev_snp_measurement,
+            sev_snp_guest_policy,
+            sev_snp_min_boot_loader,
+            sev_snp_min_tee,
+            sev_snp_min_snp,
+            sev_snp_min_microcode,
+            sev_snp_id_key_digest,
+            sev_snp_author_key_digest,
         } => {
             // Validate the egress allowlist BEFORE constructing the API
             // client. The validator is purely local (parses --egress-allow
@@ -369,8 +438,23 @@ async fn run_enclave(cmd: EnclaveCmd) -> Result<(), CliError> {
                 config_path: egress_config,
             };
             let egress_allowlist = enclave_cmds::build_egress_allowlist(&egress_inputs)?;
+            let tee_inputs = enclave_cmds::TeeIdentityInputs {
+                backend: tee.map(Into::into),
+                nitro_pcr0,
+                nitro_pcr1,
+                nitro_pcr2,
+                sev_snp_measurement,
+                sev_snp_guest_policy,
+                sev_snp_min_boot_loader,
+                sev_snp_min_tee,
+                sev_snp_min_snp,
+                sev_snp_min_microcode,
+                sev_snp_id_key_digest,
+                sev_snp_author_key_digest,
+            };
+            let expected_identity = enclave_cmds::build_tee_identity_policy(&tee_inputs)?;
             let client = ApiClient::new()?;
-            let res = enclave_cmds::create(
+            let res = enclave_cmds::create_with_identity(
                 &client,
                 instance_type.into(),
                 container_port,
@@ -379,6 +463,7 @@ async fn run_enclave(cmd: EnclaveCmd) -> Result<(), CliError> {
                 visibility.as_deref(),
                 egress_allowlist,
                 upgradable,
+                expected_identity,
             )
             .await?;
             println!("Enclave created:");
@@ -439,7 +524,8 @@ async fn run_secret(cmd: SecretCmd) -> Result<(), CliError> {
             let parsed_pairs = collect_set_pairs(pairs, from_stdin, from_file, name.as_deref())?;
             if parsed_pairs.is_empty() {
                 return Err(CliError::Other(
-                    "no secrets to set (pass NAME=value pairs, --from-stdin, or --from-file)".into(),
+                    "no secrets to set (pass NAME=value pairs, --from-stdin, or --from-file)"
+                        .into(),
                 ));
             }
             let client = ApiClient::new()?;
@@ -453,11 +539,13 @@ async fn run_secret(cmd: SecretCmd) -> Result<(), CliError> {
             print_secret_list(&rows);
             Ok(())
         }
-        SecretCmd::Delete { enclave_id, names, yes } => {
+        SecretCmd::Delete {
+            enclave_id,
+            names,
+            yes,
+        } => {
             if names.is_empty() {
-                return Err(CliError::Other(
-                    "no secret names provided to delete".into(),
-                ));
+                return Err(CliError::Other("no secret names provided to delete".into()));
             }
             // Per-name confirmation. The flag exists for the
             // non-interactive case (CI, scripts) where there's no TTY.
@@ -499,7 +587,8 @@ fn collect_set_pairs(
     let single_value_mode = from_stdin || from_file.is_some();
     if single_value_mode && !positional.is_empty() {
         return Err(CliError::Other(
-            "positional NAME=value pairs are mutually exclusive with --from-stdin / --from-file".into(),
+            "positional NAME=value pairs are mutually exclusive with --from-stdin / --from-file"
+                .into(),
         ));
     }
     if single_value_mode {
@@ -519,12 +608,10 @@ fn collect_set_pairs(
             strip_one_trailing_newline(buf)
         } else {
             let path = from_file.as_ref().expect("from_file checked above");
-            let bytes = std::fs::read(path).map_err(|e| {
-                CliError::Other(format!("reading {}: {e}", path.display()))
-            })?;
-            String::from_utf8(bytes).map_err(|_| {
-                CliError::Other(format!("{} is not valid UTF-8", path.display()))
-            })?
+            let bytes = std::fs::read(path)
+                .map_err(|e| CliError::Other(format!("reading {}: {e}", path.display())))?;
+            String::from_utf8(bytes)
+                .map_err(|_| CliError::Other(format!("{} is not valid UTF-8", path.display())))?
         };
         return Ok(vec![(n.to_string(), value)]);
     }
@@ -637,13 +724,14 @@ async fn run_reproduce(id_or_prefix: &str, upgrade_id: Option<&str>) -> Result<(
             println!("  {line}");
         }
     }
-    match (result.recorded_builder_rev.as_deref(), result.recorded_crates_rev.as_deref()) {
+    match (
+        result.recorded_builder_rev.as_deref(),
+        result.recorded_crates_rev.as_deref(),
+    ) {
         (Some(b), Some(c)) => {
             println!("Recorded revs:  builder {b}");
             println!("                crates  {c}");
-            println!(
-                "  (the original build was pinned to these revs; if the local PCRs diverge,"
-            );
+            println!("  (the original build was pinned to these revs; if the local PCRs diverge,");
             println!(
                 "  re-run with a builder checked out to those revisions before reporting a failure.)"
             );
@@ -664,14 +752,19 @@ async fn run_reproduce(id_or_prefix: &str, upgrade_id: Option<&str>) -> Result<(
         println!("  PCR2: {}", result.actual.pcr2);
         Ok(())
     } else {
-        println!("✗ NOT reproducible — {} PCR(s) diverged:", result.mismatches.len());
+        println!(
+            "✗ NOT reproducible — {} PCR(s) diverged:",
+            result.mismatches.len()
+        );
         println!();
         for m in &result.mismatches {
             println!("  {}", m.slot);
             println!("    expected: {}", m.expected);
             println!("    actual:   {}", m.actual);
         }
-        Err(CliError::Other("local build does not match the recorded PCRs".into()))
+        Err(CliError::Other(
+            "local build does not match the recorded PCRs".into(),
+        ))
     }
 }
 
@@ -692,8 +785,11 @@ fn print_enclave_list(enclaves: &[EnclaveSummary], include_archived: bool) {
     println!("{}", "-".repeat(140));
     for e in enclaves {
         let status_raw = e.status.as_deref().unwrap_or("-");
-        let status =
-            if e.archived { format!("{status_raw} (archived)") } else { status_raw.to_string() };
+        let status = if e.archived {
+            format!("{status_raw} (archived)")
+        } else {
+            status_raw.to_string()
+        };
         println!(
             "{:<38} {:<24} {:<40} {:<12} {:<8} {}",
             e.id,
@@ -721,13 +817,22 @@ fn print_enclave_status(e: &serde_json::Value) {
     if let Some(mode) = e["mode"].as_str() {
         println!("  Mode:         {mode}");
     }
-    println!("  Instance:     {}", e["instance_type"].as_str().unwrap_or("-"));
-    println!("  Image:        {}", e["docker_image"].as_str().unwrap_or("-"));
+    println!(
+        "  Instance:     {}",
+        e["instance_type"].as_str().unwrap_or("-")
+    );
+    println!(
+        "  Image:        {}",
+        e["docker_image"].as_str().unwrap_or("-")
+    );
     println!("  vSock CID:    {}", e["vsock_cid"]);
     if let Some(endpoint) = e["endpoint"].as_str() {
         println!("  Endpoint:     {endpoint}");
     }
-    println!("  Created:      {}", e["created_at"].as_str().unwrap_or("-"));
+    println!(
+        "  Created:      {}",
+        e["created_at"].as_str().unwrap_or("-")
+    );
     if let Some(err) = e["error_message"].as_str() {
         println!("  Error:        {err}");
     }
@@ -753,7 +858,12 @@ async fn run_upgrade(cmd: UpgradeCmd) -> Result<(), CliError> {
             print_upgrade_list(&rows);
             Ok(())
         }
-        UpgradeCmd::Confirm { enclave_id, upgrade_id, at, immediate } => {
+        UpgradeCmd::Confirm {
+            enclave_id,
+            upgrade_id,
+            at,
+            immediate,
+        } => {
             let valid_from: Option<chrono::DateTime<chrono::Utc>> = if immediate {
                 Some(chrono::Utc::now())
             } else if let Some(ts) = at {
@@ -766,15 +876,16 @@ async fn run_upgrade(cmd: UpgradeCmd) -> Result<(), CliError> {
             };
             let client = ApiClient::new()?;
             let result =
-                upgrade::confirm_upgrade(&client, &enclave_id, &upgrade_id, valid_from)
-                    .await?;
+                upgrade::confirm_upgrade(&client, &enclave_id, &upgrade_id, valid_from).await?;
             print_upgrade_confirm(&result);
             Ok(())
         }
-        UpgradeCmd::Revoke { enclave_id, upgrade_id } => {
+        UpgradeCmd::Revoke {
+            enclave_id,
+            upgrade_id,
+        } => {
             let client = ApiClient::new()?;
-            let result =
-                upgrade::revoke_upgrade(&client, &enclave_id, &upgrade_id).await?;
+            let result = upgrade::revoke_upgrade(&client, &enclave_id, &upgrade_id).await?;
             print_upgrade_revoke(&result);
             Ok(())
         }
@@ -852,22 +963,34 @@ fn print_chain_link(link: &upgrade::VerifiedLink) {
     match &link.payload {
         Some(upgrade::DecodedPayload::Boot(p)) => {
             println!("      image:       {}", p.image_digest);
-            println!("      booted_at:   {}", p.booted_at.format("%Y-%m-%d %H:%M:%S UTC"));
+            println!(
+                "      booted_at:   {}",
+                p.booted_at.format("%Y-%m-%d %H:%M:%S UTC")
+            );
             println!("      PCR0:        {}", p.pcrs.pcr0);
             println!("      PCR1:        {}", p.pcrs.pcr1);
             println!("      PCR2:        {}", p.pcrs.pcr2);
         }
         Some(upgrade::DecodedPayload::Upgrade(p)) => {
             println!("      target:      {}", p.image_digest);
-            println!("      valid_from:  {}", p.valid_from.format("%Y-%m-%d %H:%M:%S UTC"));
-            println!("      issued_at:   {}", p.issued_at.format("%Y-%m-%d %H:%M:%S UTC"));
+            println!(
+                "      valid_from:  {}",
+                p.valid_from.format("%Y-%m-%d %H:%M:%S UTC")
+            );
+            println!(
+                "      issued_at:   {}",
+                p.issued_at.format("%Y-%m-%d %H:%M:%S UTC")
+            );
             println!("      to.PCR0:     {}", p.to_pcrs.pcr0);
             println!("      to.PCR1:     {}", p.to_pcrs.pcr1);
             println!("      to.PCR2:     {}", p.to_pcrs.pcr2);
         }
         Some(upgrade::DecodedPayload::Revocation(p)) => {
             println!("      revokes:     {}", p.revokes);
-            println!("      issued_at:   {}", p.issued_at.format("%Y-%m-%d %H:%M:%S UTC"));
+            println!(
+                "      issued_at:   {}",
+                p.issued_at.format("%Y-%m-%d %H:%M:%S UTC")
+            );
         }
         None => {
             println!("      payload:     <undecodable>");
@@ -900,11 +1023,7 @@ fn print_upgrade_list(rows: &[upgrade::StagedUpgradeJson]) {
         // Keep the image ref short: if it contains a slash, show only
         // the part after the last slash (the `repo:tag` portion). Full
         // ref on truncation would be confusing, so we shorten.
-        let image_short = r
-            .docker_image
-            .rsplit('/')
-            .next()
-            .unwrap_or(&r.docker_image);
+        let image_short = r.docker_image.rsplit('/').next().unwrap_or(&r.docker_image);
         // Digest: show the 12-char hex after "sha256:" for brevity.
         let digest_short = r
             .image_digest
@@ -931,13 +1050,8 @@ fn print_upgrade_confirm(r: &upgrade::StagedUpgradeJson) {
     println!("Upgrade {} confirmed.", r.id);
     println!("  Status:     {status}");
     if let Some(vf) = r.valid_from {
-        println!(
-            "  Valid from: {}",
-            vf.format("%Y-%m-%d %H:%M:%S UTC")
-        );
-        println!(
-            "  The enclave will swap to the new version automatically at that time."
-        );
+        println!("  Valid from: {}", vf.format("%Y-%m-%d %H:%M:%S UTC"));
+        println!("  The enclave will swap to the new version automatically at that time.");
     }
 }
 

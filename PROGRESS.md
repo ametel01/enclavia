@@ -6,7 +6,7 @@ Additional context: `/Users/alexmetelli/source/sev-snp-enclavia-brainstorm/READM
 
 ## Status
 
-Current status: Step 5 complete; Step 6 is next.
+Current status: Step 6 complete; Step 7 is next.
 
 ## Step Checklist
 
@@ -16,13 +16,43 @@ Current status: Step 5 complete; Step 6 is next.
 - [x] Step 3: Move Nitro Verification Behind the New Interface
 - [x] Step 4: Add Fake SEV-SNP Evidence and Verifier
 - [x] Step 5: Expose TEE Identity Selection in SDK and Demo Server Flow
-- [ ] Step 6: Add SEV-SNP Policy Input to CLI and Config Surfaces
+- [x] Step 6: Add SEV-SNP Policy Input to CLI and Config Surfaces
 - [ ] Step 7: Spike Real SEV-SNP Report Verification
 - [ ] Step 8: Add SEV-SNP Guest Attestation Provider
 - [ ] Step 9: Document and Script Real Hardware Bring-Up
 - [ ] Step 10: Build the Minimal Runtime Prototype
 
 ## Update Log
+
+### 2026-06-19 - Step 6: Add SEV-SNP Policy Input to CLI and Config Surfaces
+
+Completed:
+- Added a string/hex-oriented `TeeIdentityPolicy` model to the CLI API surface with distinct Nitro and SEV-SNP variants.
+- Kept existing `create` and `create_enclave` library APIs source-compatible, adding `create_with_identity` and `create_enclave_with_identity` for the new policy path.
+- Added explicit `enclavia enclave create --tee nitro|sev-snp` flags.
+- Added Nitro PCR policy flags: `--nitro-pcr0`, `--nitro-pcr1`, and `--nitro-pcr2`.
+- Added SEV-SNP policy flags for measurement, guest policy, minimum TCB components, optional ID key digest, and optional author key digest.
+- Added local validation for missing required SEV-SNP fields, malformed hex, fixed 48-byte measurement/digest/PCR lengths, mixed Nitro/SEV-SNP flags, and unsupported SEV-SNP guest policy bits above bit 24.
+- Forwarded the policy as an optional `expected_identity` JSON field only when the user explicitly supplies policy flags, leaving existing Nitro create behavior unchanged.
+- Updated `enclavia-cli/README.md` with the new CLI policy shape.
+
+Validation:
+- `rustfmt --edition 2024 enclavia-cli/src/api.rs enclavia-cli/src/commands/enclave.rs enclavia-cli/src/main.rs`: passed.
+- `git diff --check`: passed.
+- `cargo metadata --no-deps --format-version 1`: passed.
+- `rustc --edition=2024 --crate-type=lib enclavia-cli/src/lib.rs --emit=metadata`: parsed changed modules, then failed at dependency resolution because direct `rustc` was intentionally run without Cargo `--extern` wiring.
+- `rustc --edition=2024 enclavia-cli/src/main.rs --emit=metadata`: parsed the binary, then failed at dependency resolution because direct `rustc` was intentionally run without Cargo `--extern` wiring.
+- `cargo check -p enclavia-cli`: blocked on this macOS host by the existing `enclavia-egress -> tokio-vsock -> vsock` dependency failure.
+- `cargo test -p enclavia-cli`: blocked on this macOS host by the same existing `vsock` dependency failure.
+- `cargo check -p enclavia-cli --target x86_64-unknown-linux-gnu`: blocked after installing the target because cross-target OpenSSL/pkg-config is not configured in this local shell.
+- Full plan gates remain blocked in this local shell because `nix` is not installed and direct macOS workspace builds fail on Linux-only vsock dependencies, as recorded in earlier steps.
+
+Commit:
+- Step 5 commit: `64906eb feat(sdk): support typed tee identity policies`.
+- This step is committed as `feat(cli): add sev-snp identity policy inputs`.
+
+Next step:
+- Step 7: Spike Real SEV-SNP Report Verification.
 
 ### 2026-06-19 - Step 5: Expose TEE Identity Selection in SDK and Demo Server Flow
 
