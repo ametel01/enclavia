@@ -6,7 +6,7 @@ Additional context: `/Users/alexmetelli/source/sev-snp-enclavia-brainstorm/READM
 
 ## Status
 
-Current status: Step 8 complete; Step 9 is next.
+Current status: Step 9 complete; Step 10 is next.
 
 ## Step Checklist
 
@@ -19,10 +19,33 @@ Current status: Step 8 complete; Step 9 is next.
 - [x] Step 6: Add SEV-SNP Policy Input to CLI and Config Surfaces
 - [x] Step 7: Spike Real SEV-SNP Report Verification
 - [x] Step 8: Add SEV-SNP Guest Attestation Provider
-- [ ] Step 9: Document and Script Real Hardware Bring-Up
+- [x] Step 9: Document and Script Real Hardware Bring-Up
 - [ ] Step 10: Build the Minimal Runtime Prototype
 
 ## Update Log
+
+### 2026-06-19 - Step 9: Document and Script Real Hardware Bring-Up
+
+Completed:
+- Added `docs/sev-snp-hardware-bringup.md` for the first real SEV-SNP hardware milestone.
+- Documented EPYC host assumptions, firmware/BIOS enablement, host KVM checks, QEMU/OVMF launch notes, and guest `/dev/sev-guest` checks.
+- Added a reproducible manual fixture flow for Enclavia's canonical SEV-SNP `REPORT_DATA` binding, `snpguest` report capture, AMD certificate collection, `snpguest` verification, and Enclavia real-fixture verification.
+- Added expected output shapes and failure triage for missing guest devices, missing certificate tables, signature failures, `REPORT_DATA` mismatches, and policy/TCB mismatches.
+- Kept hardware bring-up explicitly separate from default local CI and did not require any Nitro path changes.
+
+Validation:
+- `test -f docs/sev-snp-hardware-bringup.md`: passed.
+- `rg -n "EPYC|BIOS|KVM|QEMU|OVMF|/dev/sev-guest|REPORT_DATA|snpguest|CI Boundary|Nitro" docs/sev-snp-hardware-bringup.md`: passed.
+- `git diff --check`: passed.
+- The hardware guide was not executed on this local machine because it is not an SEV-SNP host or guest with `/dev/sev-guest`.
+- Full plan gates remain blocked in this local shell because `nix` is not installed and direct macOS workspace/synchronizer builds fail on Linux-only vsock dependencies, as recorded in earlier steps.
+
+Commit:
+- Step 8 commit: `ebe2763 feat(runtime): add sev-snp guest attestation provider`.
+- This step is committed as `docs: add sev-snp hardware bring-up guide`.
+
+Next step:
+- Step 10: Build the Minimal Runtime Prototype.
 
 ### 2026-06-19 - Step 8: Add SEV-SNP Guest Attestation Provider
 
