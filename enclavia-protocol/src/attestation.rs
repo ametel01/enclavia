@@ -28,7 +28,7 @@ use attestation_doc_validation::{
 use aws_nitro_enclaves_nsm_api::api::AttestationDoc;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha512};
 
 /// PCR (Platform Configuration Register) measurements that identify a
 /// specific enclave image and configuration:
@@ -85,6 +85,17 @@ impl AttestationBinding {
 
 /// Versioned SEV-SNP binding domain for Noise-session reports.
 pub const SEV_SNP_SESSION_BINDING_DOMAIN: &str = "enclavia/sev-snp/session/v1";
+
+/// Compute the canonical SEV-SNP `REPORT_DATA` binding for a Noise session.
+///
+/// The 64-byte result is `SHA-512("enclavia/sev-snp/session/v1" ||
+/// noise_handshake_hash)`.
+pub fn sev_snp_session_report_data(noise_handshake_hash: &[u8]) -> [u8; 64] {
+    let mut hasher = Sha512::new();
+    hasher.update(SEV_SNP_SESSION_BINDING_DOMAIN.as_bytes());
+    hasher.update(noise_handshake_hash);
+    hasher.finalize().into()
+}
 
 /// Versioned Nitro binding domain for Noise-session NSM document nonces.
 pub const NITRO_NSM_HANDSHAKE_BINDING_DOMAIN: &str = "enclavia/nitro-nsm/handshake/v1";
@@ -526,6 +537,155 @@ impl AttestationVerifier for NitroVerifier {
     }
 }
 
+/// Debug/test verifier for locally generated SEV-SNP-shaped evidence.
+///
+/// This verifier is only compiled for tests or the explicit `test-utils`
+/// feature. It validates policy semantics against a local CBOR report fixture;
+/// it is not a real AMD SEV-SNP report verifier and cannot be reached from
+/// normal production builds.
+#[cfg(any(test, feature = "test-utils"))]
+#[derive(Debug, Clone, Copy)]
+pub struct FakeSevSnpVerifier {
+    allow_fake: bool,
+}
+
+#[cfg(any(test, feature = "test-utils"))]
+impl FakeSevSnpVerifier {
+    /// Build a verifier that accepts fake SEV-SNP evidence.
+    pub fn debug() -> Self {
+        Self { allow_fake: true }
+    }
+
+    /// Build a verifier that rejects fake evidence. Used by tests to prove the
+    /// fake path must be selected deliberately.
+    pub fn rejecting() -> Self {
+        Self { allow_fake: false }
+    }
+}
+
+#[cfg(any(test, feature = "test-utils"))]
+impl AttestationVerifier for FakeSevSnpVerifier {
+    fn verify(
+        &self,
+        evidence: &Evidence,
+        expected_identity: &ExpectedIdentity,
+        binding: &AttestationBinding,
+    ) -> Result<VerifiedIdentity, AttestationError> {
+        if !self.allow_fake {
+            return Err(AttestationError::Validation(
+                "fake SEV-SNP evidence is disabled".into(),
+            ));
+        }
+        if binding.domain != SEV_SNP_SESSION_BINDING_DOMAIN {
+            return Err(AttestationError::Validation(format!(
+                "attestation binding domain `{}` does not match expected `{}`",
+                binding.domain, SEV_SNP_SESSION_BINDING_DOMAIN
+            )));
+        }
+
+        let Evidence::SevSnp { report, cert_chain } = evidence else {
+            return Err(AttestationError::Validation(
+                "attestation evidence is not SEV-SNP".into(),
+            ));
+        };
+        let ExpectedIdentity::SevSnp {
+            measurement,
+            guest_policy,
+            minimum_tcb,
+            id_key_digest,
+            author_key_digest,
+        } = expected_identity
+        else {
+            return Err(AttestationError::Validation(
+                "expected identity is not SEV-SNP".into(),
+            ));
+        };
+
+        if cert_chain.ark.is_empty() || cert_chain.ask.is_empty() || cert_chain.vcek.is_empty() {
+            return Err(AttestationError::Validation(
+                "SEV-SNP certificate material is missing".into(),
+            ));
+        }
+
+        let parsed: FakeSevSnpReport = ciborium::from_reader(report.as_slice())
+            .map_err(|e| AttestationError::Validation(format!("fake SEV-SNP report: {e}")))?;
+        let expected_report_data = sev_snp_session_report_data(&binding.material);
+        if parsed.report_data.as_slice() != expected_report_data {
+            return Err(AttestationError::Validation(
+                "SEV-SNP REPORT_DATA does not match binding".into(),
+            ));
+        }
+        if parsed.measurement != *measurement {
+            return Err(AttestationError::Validation(
+                "SEV-SNP measurement does not match expected identity".into(),
+            ));
+        }
+        if parsed.guest_policy != *guest_policy {
+            return Err(AttestationError::Validation(
+                "SEV-SNP guest policy does not match expected policy".into(),
+            ));
+        }
+        if !tcb_at_least(parsed.tcb, *minimum_tcb) {
+            return Err(AttestationError::Validation(
+                "SEV-SNP TCB is below minimum policy".into(),
+            ));
+        }
+        if let Some(expected) = id_key_digest
+            && parsed.id_key_digest.as_ref() != Some(expected)
+        {
+            return Err(AttestationError::Validation(
+                "SEV-SNP ID key digest does not match expected identity".into(),
+            ));
+        }
+        if let Some(expected) = author_key_digest
+            && parsed.author_key_digest.as_ref() != Some(expected)
+        {
+            return Err(AttestationError::Validation(
+                "SEV-SNP author key digest does not match expected identity".into(),
+            ));
+        }
+
+        Ok(VerifiedIdentity::SevSnp {
+            measurement: parsed.measurement,
+            guest_policy: parsed.guest_policy,
+            tcb: parsed.tcb,
+            id_key_digest: parsed.id_key_digest,
+            author_key_digest: parsed.author_key_digest,
+        })
+    }
+}
+
+#[cfg(any(test, feature = "test-utils"))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct FakeSevSnpReport {
+    #[serde(with = "serde_bytes")]
+    measurement: Vec<u8>,
+    #[serde(with = "serde_bytes")]
+    report_data: Vec<u8>,
+    guest_policy: u64,
+    tcb: SevSnpTcb,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "serde_bytes_opt"
+    )]
+    id_key_digest: Option<Vec<u8>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "serde_bytes_opt"
+    )]
+    author_key_digest: Option<Vec<u8>>,
+}
+
+#[cfg(any(test, feature = "test-utils"))]
+fn tcb_at_least(actual: SevSnpTcb, minimum: SevSnpTcb) -> bool {
+    actual.boot_loader >= minimum.boot_loader
+        && actual.tee >= minimum.tee
+        && actual.snp >= minimum.snp
+        && actual.microcode >= minimum.microcode
+}
+
 /// Verify an attestation document against expected PCRs.
 ///
 /// SDK entry point. The caller has pinned the enclave's identity at
@@ -830,6 +990,11 @@ pub mod test_utils {
     use aws_nitro_enclaves_nsm_api::api::{AttestationDoc, Digest};
     use ciborium::value::Value as CborValue;
 
+    use super::{
+        Evidence, ExpectedIdentity, FakeSevSnpReport, SevSnpCertChain, SevSnpTcb,
+        sev_snp_session_report_data,
+    };
+
     /// Builder for synthetic attestation documents accepted by
     /// [`verify_against`](super::verify_against) /
     /// [`verify_and_extract`](super::verify_and_extract) in debug mode.
@@ -1092,6 +1257,72 @@ pub mod test_utils {
             out
         }
     }
+
+    /// Builder for fake SEV-SNP evidence used by the debug/test verifier.
+    pub struct FakeSevSnpEvidence {
+        pub measurement: Vec<u8>,
+        pub report_data: Vec<u8>,
+        pub guest_policy: u64,
+        pub tcb: SevSnpTcb,
+        pub id_key_digest: Option<Vec<u8>>,
+        pub author_key_digest: Option<Vec<u8>>,
+        pub cert_chain: SevSnpCertChain,
+    }
+
+    impl FakeSevSnpEvidence {
+        /// Build fake evidence whose `REPORT_DATA` is bound to the supplied
+        /// Noise handshake hash with the canonical SEV-SNP session rule.
+        pub fn for_session(measurement: Vec<u8>, handshake_hash: &[u8]) -> Self {
+            Self {
+                measurement,
+                report_data: sev_snp_session_report_data(handshake_hash).to_vec(),
+                guest_policy: 0x30000,
+                tcb: SevSnpTcb {
+                    boot_loader: 3,
+                    tee: 3,
+                    snp: 3,
+                    microcode: 3,
+                },
+                id_key_digest: None,
+                author_key_digest: None,
+                cert_chain: SevSnpCertChain {
+                    ark: b"fake-ark".to_vec(),
+                    ask: b"fake-ask".to_vec(),
+                    vcek: b"fake-vcek".to_vec(),
+                },
+            }
+        }
+
+        /// Expected identity matching this fake report.
+        pub fn expected_identity(&self) -> ExpectedIdentity {
+            ExpectedIdentity::SevSnp {
+                measurement: self.measurement.clone(),
+                guest_policy: self.guest_policy,
+                minimum_tcb: self.tcb,
+                id_key_digest: self.id_key_digest.clone(),
+                author_key_digest: self.author_key_digest.clone(),
+            }
+        }
+
+        /// Encode the fake report as SEV-SNP-shaped evidence.
+        pub fn evidence(&self) -> Evidence {
+            let report = FakeSevSnpReport {
+                measurement: self.measurement.clone(),
+                report_data: self.report_data.clone(),
+                guest_policy: self.guest_policy,
+                tcb: self.tcb,
+                id_key_digest: self.id_key_digest.clone(),
+                author_key_digest: self.author_key_digest.clone(),
+            };
+            let mut bytes = Vec::new();
+            ciborium::into_writer(&report, &mut bytes)
+                .expect("ciborium encode fake SEV-SNP report");
+            Evidence::SevSnp {
+                report: bytes,
+                cert_chain: self.cert_chain.clone(),
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1105,6 +1336,10 @@ mod tests {
 
     fn nitro_binding() -> AttestationBinding {
         AttestationBinding::new(NITRO_NSM_HANDSHAKE_BINDING_DOMAIN, hh())
+    }
+
+    fn sev_binding(handshake_hash: &[u8]) -> AttestationBinding {
+        AttestationBinding::new(SEV_SNP_SESSION_BINDING_DOMAIN, handshake_hash.to_vec())
     }
 
     fn cbor_roundtrip<T>(value: &T) -> T
@@ -1288,6 +1523,194 @@ mod tests {
                     author_key_digest: None,
                 },
                 &nitro_binding(),
+            )
+            .unwrap_err();
+        assert!(matches!(err, AttestationError::Validation(_)), "{err}");
+    }
+
+    #[test]
+    fn sev_snp_session_report_data_is_sha512_domain_separated() {
+        let report_data = sev_snp_session_report_data(&hh());
+        assert_eq!(report_data.len(), 64);
+
+        let mut hasher = Sha512::new();
+        hasher.update(SEV_SNP_SESSION_BINDING_DOMAIN.as_bytes());
+        hasher.update(hh());
+        let expected: [u8; 64] = hasher.finalize().into();
+        assert_eq!(report_data, expected);
+    }
+
+    #[test]
+    fn fake_sev_snp_verifier_accepts_matching_policy() {
+        let fake = test_utils::FakeSevSnpEvidence::for_session(vec![0x61; 48], &hh());
+        let verified = FakeSevSnpVerifier::debug()
+            .verify(
+                &fake.evidence(),
+                &fake.expected_identity(),
+                &sev_binding(&hh()),
+            )
+            .expect("verify");
+
+        assert_eq!(
+            verified,
+            VerifiedIdentity::SevSnp {
+                measurement: vec![0x61; 48],
+                guest_policy: fake.guest_policy,
+                tcb: fake.tcb,
+                id_key_digest: None,
+                author_key_digest: None,
+            }
+        );
+    }
+
+    #[test]
+    fn fake_sev_snp_verifier_rejects_mismatched_measurement() {
+        let fake = test_utils::FakeSevSnpEvidence::for_session(vec![0x62; 48], &hh());
+        let expected = ExpectedIdentity::SevSnp {
+            measurement: vec![0xff; 48],
+            guest_policy: fake.guest_policy,
+            minimum_tcb: fake.tcb,
+            id_key_digest: None,
+            author_key_digest: None,
+        };
+
+        let err = FakeSevSnpVerifier::debug()
+            .verify(&fake.evidence(), &expected, &sev_binding(&hh()))
+            .unwrap_err();
+        assert!(matches!(err, AttestationError::Validation(_)), "{err}");
+    }
+
+    #[test]
+    fn fake_sev_snp_verifier_rejects_mismatched_report_data() {
+        let mut fake = test_utils::FakeSevSnpEvidence::for_session(vec![0x63; 48], &hh());
+        fake.report_data = vec![0xcd; 64];
+
+        let err = FakeSevSnpVerifier::debug()
+            .verify(
+                &fake.evidence(),
+                &fake.expected_identity(),
+                &sev_binding(&hh()),
+            )
+            .unwrap_err();
+        assert!(matches!(err, AttestationError::Validation(_)), "{err}");
+    }
+
+    #[test]
+    fn fake_sev_snp_verifier_rejects_replayed_session_binding() {
+        let fake = test_utils::FakeSevSnpEvidence::for_session(vec![0x64; 48], &hh());
+        let other_hh: Vec<u8> = (100u8..132).collect();
+
+        let err = FakeSevSnpVerifier::debug()
+            .verify(
+                &fake.evidence(),
+                &fake.expected_identity(),
+                &sev_binding(&other_hh),
+            )
+            .unwrap_err();
+        assert!(matches!(err, AttestationError::Validation(_)), "{err}");
+    }
+
+    #[test]
+    fn fake_sev_snp_verifier_rejects_guest_policy_mismatch() {
+        let fake = test_utils::FakeSevSnpEvidence::for_session(vec![0x65; 48], &hh());
+        let expected = ExpectedIdentity::SevSnp {
+            measurement: fake.measurement.clone(),
+            guest_policy: fake.guest_policy | 0x01,
+            minimum_tcb: fake.tcb,
+            id_key_digest: None,
+            author_key_digest: None,
+        };
+
+        let err = FakeSevSnpVerifier::debug()
+            .verify(&fake.evidence(), &expected, &sev_binding(&hh()))
+            .unwrap_err();
+        assert!(matches!(err, AttestationError::Validation(_)), "{err}");
+    }
+
+    #[test]
+    fn fake_sev_snp_verifier_rejects_stale_tcb() {
+        let fake = test_utils::FakeSevSnpEvidence::for_session(vec![0x66; 48], &hh());
+        let expected = ExpectedIdentity::SevSnp {
+            measurement: fake.measurement.clone(),
+            guest_policy: fake.guest_policy,
+            minimum_tcb: SevSnpTcb {
+                boot_loader: fake.tcb.boot_loader + 1,
+                tee: fake.tcb.tee,
+                snp: fake.tcb.snp,
+                microcode: fake.tcb.microcode,
+            },
+            id_key_digest: None,
+            author_key_digest: None,
+        };
+
+        let err = FakeSevSnpVerifier::debug()
+            .verify(&fake.evidence(), &expected, &sev_binding(&hh()))
+            .unwrap_err();
+        assert!(matches!(err, AttestationError::Validation(_)), "{err}");
+    }
+
+    #[test]
+    fn fake_sev_snp_verifier_rejects_digest_mismatch() {
+        let mut fake = test_utils::FakeSevSnpEvidence::for_session(vec![0x67; 48], &hh());
+        fake.id_key_digest = Some(vec![0x11; 48]);
+        fake.author_key_digest = Some(vec![0x22; 48]);
+        let expected = ExpectedIdentity::SevSnp {
+            measurement: fake.measurement.clone(),
+            guest_policy: fake.guest_policy,
+            minimum_tcb: fake.tcb,
+            id_key_digest: Some(vec![0xff; 48]),
+            author_key_digest: fake.author_key_digest.clone(),
+        };
+
+        let err = FakeSevSnpVerifier::debug()
+            .verify(&fake.evidence(), &expected, &sev_binding(&hh()))
+            .unwrap_err();
+        assert!(matches!(err, AttestationError::Validation(_)), "{err}");
+    }
+
+    #[test]
+    fn fake_sev_snp_verifier_rejects_malformed_report() {
+        let expected =
+            test_utils::FakeSevSnpEvidence::for_session(vec![0x68; 48], &hh()).expected_identity();
+        let evidence = Evidence::SevSnp {
+            report: b"not-cbor".to_vec(),
+            cert_chain: SevSnpCertChain {
+                ark: b"ark".to_vec(),
+                ask: b"ask".to_vec(),
+                vcek: b"vcek".to_vec(),
+            },
+        };
+
+        let err = FakeSevSnpVerifier::debug()
+            .verify(&evidence, &expected, &sev_binding(&hh()))
+            .unwrap_err();
+        assert!(matches!(err, AttestationError::Validation(_)), "{err}");
+    }
+
+    #[test]
+    fn fake_sev_snp_verifier_rejects_missing_cert_material() {
+        let mut fake = test_utils::FakeSevSnpEvidence::for_session(vec![0x69; 48], &hh());
+        fake.cert_chain.vcek.clear();
+
+        let err = FakeSevSnpVerifier::debug()
+            .verify(
+                &fake.evidence(),
+                &fake.expected_identity(),
+                &sev_binding(&hh()),
+            )
+            .unwrap_err();
+        assert!(matches!(err, AttestationError::Validation(_)), "{err}");
+    }
+
+    #[test]
+    fn fake_sev_snp_verifier_rejects_when_not_explicitly_enabled() {
+        let fake = test_utils::FakeSevSnpEvidence::for_session(vec![0x6a; 48], &hh());
+
+        let err = FakeSevSnpVerifier::rejecting()
+            .verify(
+                &fake.evidence(),
+                &fake.expected_identity(),
+                &sev_binding(&hh()),
             )
             .unwrap_err();
         assert!(matches!(err, AttestationError::Validation(_)), "{err}");

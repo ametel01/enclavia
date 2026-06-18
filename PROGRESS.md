@@ -6,7 +6,7 @@ Additional context: `/Users/alexmetelli/source/sev-snp-enclavia-brainstorm/READM
 
 ## Status
 
-Current status: Step 3 complete; Step 4 is next.
+Current status: Step 4 complete; Step 5 is next.
 
 ## Step Checklist
 
@@ -14,7 +14,7 @@ Current status: Step 3 complete; Step 4 is next.
 - [x] Step 1: Baseline Quality Gate Run and Nitro Surface Map
 - [x] Step 2: Introduce Substrate-Neutral Attestation Types
 - [x] Step 3: Move Nitro Verification Behind the New Interface
-- [ ] Step 4: Add Fake SEV-SNP Evidence and Verifier
+- [x] Step 4: Add Fake SEV-SNP Evidence and Verifier
 - [ ] Step 5: Expose TEE Identity Selection in SDK and Demo Server Flow
 - [ ] Step 6: Add SEV-SNP Policy Input to CLI and Config Surfaces
 - [ ] Step 7: Spike Real SEV-SNP Report Verification
@@ -23,6 +23,29 @@ Current status: Step 3 complete; Step 4 is next.
 - [ ] Step 10: Build the Minimal Runtime Prototype
 
 ## Update Log
+
+### 2026-06-19 - Step 4: Add Fake SEV-SNP Evidence and Verifier
+
+Completed:
+- Added canonical SEV-SNP session `REPORT_DATA` derivation with `SHA-512("enclavia/sev-snp/session/v1" || noise_handshake_hash)`.
+- Added a debug/test-only `FakeSevSnpVerifier` behind `test` or the explicit `test-utils` feature.
+- Added `test_utils::FakeSevSnpEvidence` for hardware-free SEV-SNP-shaped evidence with measurement, report data, guest policy, TCB fields, optional key digests, and placeholder certificate material.
+- Added verifier tests for matching measurement, mismatched measurement, mismatched `REPORT_DATA`, replayed session binding, guest policy mismatch, stale TCB, digest mismatch, malformed report, missing certificate material, and fake evidence disabled mode.
+- Kept fake SEV-SNP verification unavailable from normal production builds.
+
+Validation:
+- `rustfmt --edition 2024 enclavia-protocol/src/attestation.rs`: passed.
+- `cargo test -p enclavia-protocol`: passed, 98 tests.
+- `cargo test -p enclavia-protocol --features test-utils`: passed, 98 tests.
+- `cargo check -p enclavia`: passed.
+- Full plan gates remain blocked in this local shell because `nix` is not installed and direct macOS workspace/synchronizer builds fail on the Linux-vsock dependency, as recorded in Step 1 and Step 3.
+
+Commit:
+- Step 3 commit: `6827c4c refactor(protocol): route nitro attestation through backend interface`.
+- This step is committed as `feat(protocol): add fake sev-snp verifier`.
+
+Next step:
+- Step 5: Expose TEE Identity Selection in SDK and Demo Server Flow.
 
 ### 2026-06-19 - Step 3: Move Nitro Verification Behind the New Interface
 
