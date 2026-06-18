@@ -52,6 +52,7 @@ clap = { version = "4", features = ["derive"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 serde_json = "1"
+sev = { version = "8", default-features = false, features = ["snp", "crypto_nossl"] }
 libc = "0.2"
 rsa = { version = "0.9", features = ["sha2"] }
 sha2 = "0.10"

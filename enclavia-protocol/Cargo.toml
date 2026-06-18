@@ -31,6 +31,7 @@ attestation-doc-validation = { workspace = true }
 aws-nitro-enclaves-nsm-api.workspace = true
 base64.workspace = true
 hex.workspace = true
+sev.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 # Chain-link payload typed fields (UUID for enclave_id / revokes,

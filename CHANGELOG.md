@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Added
 
+- Add a production SEV-SNP report verifier using VirTEE `sev`, with offline certificate-chain/signature verification and documented real-fixture requirements.
 - Add CLI/config TEE identity policy inputs for Nitro PCR and SEV-SNP launch policies.
 - Add SDK typed TEE identity selection and fake SEV-SNP request-flow coverage.
 - Add fake SEV-SNP evidence utilities, session binding derivation, and debug/test verifier coverage.

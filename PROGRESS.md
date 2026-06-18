@@ -6,7 +6,7 @@ Additional context: `/Users/alexmetelli/source/sev-snp-enclavia-brainstorm/READM
 
 ## Status
 
-Current status: Step 6 complete; Step 7 is next.
+Current status: Step 7 complete; Step 8 is next.
 
 ## Step Checklist
 
@@ -17,12 +17,40 @@ Current status: Step 6 complete; Step 7 is next.
 - [x] Step 4: Add Fake SEV-SNP Evidence and Verifier
 - [x] Step 5: Expose TEE Identity Selection in SDK and Demo Server Flow
 - [x] Step 6: Add SEV-SNP Policy Input to CLI and Config Surfaces
-- [ ] Step 7: Spike Real SEV-SNP Report Verification
+- [x] Step 7: Spike Real SEV-SNP Report Verification
 - [ ] Step 8: Add SEV-SNP Guest Attestation Provider
 - [ ] Step 9: Document and Script Real Hardware Bring-Up
 - [ ] Step 10: Build the Minimal Runtime Prototype
 
 ## Update Log
+
+### 2026-06-19 - Step 7: Spike Real SEV-SNP Report Verification
+
+Completed:
+- Added VirTEE `sev` 8.x as the real SEV-SNP parsing and verification dependency with `default-features = false` and pure-Rust `crypto_nossl` verification.
+- Added production `SevSnpVerifier` in `enclavia-protocol` for raw SEV-SNP report parsing, ARK/ASK/VCEK chain parsing, certificate-chain verification, and report-signature verification.
+- Shared the SEV-SNP policy checks between fake and real verifier paths: `REPORT_DATA` session binding, measurement, exact guest policy, minimum TCB, optional ID key digest, and optional author key digest.
+- Kept fake SEV-SNP evidence deliberately separate; the real verifier rejects the fake CBOR report format.
+- Added fast tests for real-verifier malformed/fake report rejection, non-SEV input rejection, bad certificate material rejection, and policy rejection cases for measurement, `REPORT_DATA`, guest policy, stale TCB, and digest mismatch.
+- Added an ignored local-fixture test for known-good real SEV-SNP reports and documented the required report/certificate/env inputs.
+- Added `docs/sev-snp-verifier.md` with dependency, security, and fixture-running notes.
+
+Validation:
+- `rustfmt --edition 2024 enclavia-protocol/src/attestation.rs`: passed.
+- `git diff --check`: passed.
+- `cargo test -p enclavia-protocol`: passed, 103 tests, 1 ignored fixture test.
+- `cargo test -p enclavia-protocol --features test-utils`: passed, 103 tests, 1 ignored fixture test.
+- `cargo check -p enclavia`: passed.
+- `cargo check -p enclavia --features test-utils`: passed.
+- The ignored fixture test was not run because this local machine does not have real SEV-SNP report and certificate fixtures.
+- Full plan gates remain blocked in this local shell because `nix` is not installed and direct macOS workspace/synchronizer builds fail on Linux-only vsock dependencies, as recorded in earlier steps.
+
+Commit:
+- Step 6 commit: `d961de7 feat(cli): add sev-snp identity policy inputs`.
+- This step is committed as `feat(protocol): verify real sev-snp reports`.
+
+Next step:
+- Step 8: Add SEV-SNP Guest Attestation Provider.
 
 ### 2026-06-19 - Step 6: Add SEV-SNP Policy Input to CLI and Config Surfaces
 
