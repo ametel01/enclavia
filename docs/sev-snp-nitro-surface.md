@@ -2,27 +2,6 @@
 
 This map records the Nitro-specific behavior that must remain compatible while SEV-SNP is added as a second TEE backend. It is based on the current workspace at Step 1 of the SEV-SNP implementation plan.
 
-## Baseline Gate Results
-
-The plan's CI-equivalent validation commands are Nix-wrapped. In this local shell, `nix` is not installed, so the exact CI commands cannot run here:
-
-```text
-nix develop --command cargo fmt --all -- --check
-```
-
-failed with:
-
-```text
-zsh:1: command not found: nix
-```
-
-Closest local fallback checks were attempted directly with Cargo:
-
-- `cargo fmt --all -- --check`: failed before Step 1 edits with formatting diffs across existing Rust files.
-- `cargo build --workspace`: failed before Step 1 edits on macOS while compiling the transitive `vsock` crate. The failure is in Linux-vsock symbols such as `VMADDR_CID_LOCAL`, `VsockAddr`, `SOCK_CLOEXEC`, and `accept4` being unavailable for this target.
-
-No source behavior was changed in Step 1. The CI workflow remains authoritative for the full Linux/Nix gate set.
-
 ## Protocol Crate
 
 `enclavia-protocol/src/attestation.rs` owns the shared Nitro verification model:
