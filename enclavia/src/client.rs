@@ -17,6 +17,7 @@ use enclavia_protocol::attestation::FakeSevSnpVerifier;
 use enclavia_protocol::attestation::{
     AttestationBinding, AttestationVerifier, Evidence, ExpectedIdentity,
     NITRO_NSM_HANDSHAKE_BINDING_DOMAIN, NitroVerifier, Pcrs, SEV_SNP_SESSION_BINDING_DOMAIN,
+    SevSnpVerifier, VerifiedIdentity,
 };
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
@@ -29,6 +30,16 @@ const MAX_UPGRADE_HEAD: usize = 64 * 1024;
 struct ClientInner {
     cmd_tx: mpsc::Sender<OutboundCommand>,
     host: String,
+    verification: VerificationBundle,
+}
+
+/// Verified attestation material captured during client connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerificationBundle {
+    /// Raw typed evidence returned by the server.
+    pub evidence: Evidence,
+    /// Backend-specific identity fields extracted after verification succeeds.
+    pub identity: VerifiedIdentity,
 }
 
 /// An encrypted HTTP client that communicates through an enclavia proxy.
@@ -251,6 +262,12 @@ impl Client {
         &self.inner.host
     }
 
+    /// Return the attestation evidence and verified identity captured during
+    /// connection setup.
+    pub fn verification_bundle(&self) -> &VerificationBundle {
+        &self.inner.verification
+    }
+
     /// Send a one-shot request to the background transport task.
     pub(crate) async fn send_request(
         &self,
@@ -386,7 +403,7 @@ impl ClientBuilder {
             _ => return Err(Error::UnexpectedMessage),
         };
 
-        verify_attestation(
+        let verification = verify_attestation(
             &attestation_data,
             &handshake_hash,
             &expected_identity,
@@ -399,7 +416,11 @@ impl ClientBuilder {
         tokio::spawn(transport::run_transport(ws, transport, cmd_rx));
 
         Ok(Client {
-            inner: Arc::new(ClientInner { cmd_tx, host }),
+            inner: Arc::new(ClientInner {
+                cmd_tx,
+                host,
+                verification,
+            }),
         })
     }
 }
@@ -409,27 +430,27 @@ fn verify_attestation(
     handshake_hash: &[u8],
     expected_identity: &ExpectedIdentity,
     debug_mode: bool,
-) -> Result<(), Error> {
+) -> Result<VerificationBundle, Error> {
     let evidence = enclavia_protocol::decode_attestation_evidence_envelope(attestation_data)
         .map_err(|e| Error::Attestation(e.to_string()))?
         .unwrap_or_else(|| Evidence::NitroNsm {
             document: attestation_data.to_vec(),
         });
 
-    match expected_identity {
+    let identity = match expected_identity {
         ExpectedIdentity::Nitro { .. } => {
             let binding =
                 AttestationBinding::new(NITRO_NSM_HANDSHAKE_BINDING_DOMAIN, handshake_hash);
             NitroVerifier::new(debug_mode)
                 .verify(&evidence, expected_identity, &binding)
-                .map(|_| ())
                 .map_err(|e| Error::Attestation(e.to_string()))
         }
         ExpectedIdentity::SevSnp { .. } => {
             let binding = AttestationBinding::new(SEV_SNP_SESSION_BINDING_DOMAIN, handshake_hash);
             verify_sev_snp_attestation(&evidence, expected_identity, &binding, debug_mode)
         }
-    }
+    }?;
+    Ok(VerificationBundle { evidence, identity })
 }
 
 fn verify_sev_snp_attestation(
@@ -437,19 +458,23 @@ fn verify_sev_snp_attestation(
     expected_identity: &ExpectedIdentity,
     binding: &AttestationBinding,
     debug_mode: bool,
-) -> Result<(), Error> {
+) -> Result<VerifiedIdentity, Error> {
     #[cfg(feature = "test-utils")]
     {
         if debug_mode {
             return FakeSevSnpVerifier::debug()
                 .verify(evidence, expected_identity, binding)
-                .map(|_| ())
                 .map_err(|e| Error::Attestation(e.to_string()));
         }
     }
 
-    let _ = (evidence, expected_identity, binding, debug_mode);
-    Err(Error::Attestation(
-        "SEV-SNP attestation verification is not available in this build".into(),
-    ))
+    if debug_mode {
+        return Err(Error::Attestation(
+            "fake SEV-SNP attestation verification requires the test-utils feature".into(),
+        ));
+    }
+
+    SevSnpVerifier::new()
+        .verify(evidence, expected_identity, binding)
+        .map_err(|e| Error::Attestation(e.to_string()))
 }

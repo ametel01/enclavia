@@ -16,8 +16,8 @@ mod response;
 mod stream;
 mod transport;
 
-pub use client::{Client, ClientBuilder};
-pub use enclavia_protocol::attestation::{ExpectedIdentity, Pcrs};
+pub use client::{Client, ClientBuilder, VerificationBundle};
+pub use enclavia_protocol::attestation::{ExpectedIdentity, Pcrs, SevSnpTcb, VerifiedIdentity};
 pub use error::Error;
 pub use http::Method;
 pub use request::RequestBuilder;

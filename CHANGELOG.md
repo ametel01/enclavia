@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Added
 
+- Add a minimal SEV-SNP runtime prototype path with server backend selection, SDK verification bundles, and demo documentation.
 - Add SEV-SNP hardware bring-up documentation for report generation, certificate collection, and verification.
 - Add an in-enclave SEV-SNP guest attestation provider behind an explicit server feature, with Nitro provider wrappers preserved.
 - Add a production SEV-SNP report verifier using VirTEE `sev`, with offline certificate-chain/signature verification and documented real-fixture requirements.

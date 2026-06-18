@@ -6,7 +6,9 @@ In-enclave Noise responder. Runs inside the EIF and:
 2. Forwards plaintext bytes between the encrypted channel and the inner container over loopback TCP (defaults to `127.0.0.1:8080`, configurable per enclave).
 3. Dispatches signed `Control` commands (e.g. `PrepareUpgrade`) to [`enclavia-crypto`](../enclavia-crypto/) after verifying their Ed25519 signature against the control public key baked into the EIF.
 
-This is the trust kernel's responder side: every byte between the SDK and the workload passes through here, and the attestation signed by `/dev/nsm` (or the deterministic `FakeAttestor` in QEMU debug mode) is what the client verifies before sending plaintext.
+This is the trust kernel's responder side: every byte between the SDK and the workload passes through here, and the attestation signed by `/dev/nsm` or `/dev/sev-guest` is what the client verifies before sending plaintext.
+
+Runtime attestation defaults to Nitro compatibility. Set `ENCLAVIA_ATTESTATION_BACKEND=sev-snp` on a Linux SEV-SNP guest and build with `--features sev-snp` to return typed SEV-SNP evidence in the existing attestation envelope. Test/demo builds with `--features test-utils` can use `ENCLAVIA_ATTESTATION_BACKEND=fake-sev-snp`.
 
 The handshake and framing types live in [`enclavia-protocol`](../enclavia-protocol/). The host-side router is closed-source; the wire it speaks is defined here.
 

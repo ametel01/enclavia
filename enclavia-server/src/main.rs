@@ -607,7 +607,7 @@ async fn pump_bidirectional(
     }
 }
 
-#[instrument(skip(stream, container_addr, control_pubkey, nonce))]
+#[instrument(skip(stream, container_addr, control_pubkey, nonce, attestation_backend))]
 async fn handle_client<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static>(
     mut stream: S,
     kind: ChannelKind,
@@ -615,6 +615,7 @@ async fn handle_client<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin +
     control_pubkey: Option<Arc<VerifyingKey>>,
     nonce: ControlNonce,
     crypto_bin: Arc<String>,
+    attestation_backend: Arc<attestation::RuntimeAttestationBackend>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     info!(?kind, "Client connected, performing handshake");
 
@@ -697,7 +698,8 @@ async fn handle_client<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin +
                 match msg {
                     ClientMessage::RequestAttestation => {
                         let control_nonce = *nonce.lock().await;
-                        let attestation_data = attestation::get_attestation_with_data(
+                        let attestation_data = attestation::get_attestation_for_backend(
+                            attestation_backend.as_ref(),
                             &handshake_hash,
                             &control_nonce,
                         )?;
@@ -888,12 +890,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let crypto_bin = Arc::new(
         std::env::var("ENCLAVIA_CRYPTO_BIN").unwrap_or_else(|_| "/bin/enclavia-crypto".into()),
     );
+    let attestation_backend = Arc::new(attestation::RuntimeAttestationBackend::from_env()?);
 
     info!(
         container = %container_addr,
         max_clients,
         control_enabled = control_pubkey.is_some(),
         crypto_bin = %crypto_bin,
+        attestation_backend = attestation_backend.name(),
         "Starting enclavia server",
     );
 
@@ -921,6 +925,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         control_pubkey.clone(),
         Arc::clone(&nonce),
         Arc::clone(&crypto_bin),
+        Arc::clone(&attestation_backend),
     ));
     let control_task = tokio::spawn(accept_loop(
         control_listener,
@@ -930,6 +935,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         control_pubkey,
         nonce,
         crypto_bin,
+        attestation_backend,
     ));
 
     // Both loops run forever; if either task exits the server is in an
@@ -948,6 +954,7 @@ async fn accept_loop(
     control_pubkey: Option<Arc<VerifyingKey>>,
     nonce: ControlNonce,
     crypto_bin: Arc<String>,
+    attestation_backend: Arc<attestation::RuntimeAttestationBackend>,
 ) {
     loop {
         match listener.accept().await {
@@ -957,6 +964,7 @@ async fn accept_loop(
                 let pubkey = control_pubkey.clone();
                 let nonce = Arc::clone(&nonce);
                 let crypto = Arc::clone(&crypto_bin);
+                let attestation_backend = Arc::clone(&attestation_backend);
                 tokio::spawn(async move {
                     let _permit = match sem.acquire_owned().await {
                         Ok(p) => p,
@@ -966,7 +974,17 @@ async fn accept_loop(
                         }
                     };
                     info!(?kind, "Client admitted (permit acquired)");
-                    if let Err(e) = handle_client(stream, kind, addr, pubkey, nonce, crypto).await {
+                    if let Err(e) = handle_client(
+                        stream,
+                        kind,
+                        addr,
+                        pubkey,
+                        nonce,
+                        crypto,
+                        attestation_backend,
+                    )
+                    .await
+                    {
                         error!(error = %e, "Error handling client");
                     }
                 });
@@ -1462,6 +1480,7 @@ mod channel_gating_tests {
                 Some(Arc::new(pk)),
                 nonce,
                 Arc::new("true".to_string()),
+                Arc::new(attestation::RuntimeAttestationBackend::Nitro),
             )
             .await;
         });

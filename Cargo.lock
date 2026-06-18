@@ -1251,6 +1251,7 @@ dependencies = [
  "chrono",
  "ciborium",
  "enclavia-protocol",
+ "hex",
  "p256",
  "rand 0.8.6",
  "serde",

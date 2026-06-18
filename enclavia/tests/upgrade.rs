@@ -13,7 +13,7 @@ use enclavia::ExpectedIdentity;
 use enclavia::{Client, Method, Pcrs};
 use enclavia_protocol::attestation::test_utils::FakeAttestation;
 #[cfg(feature = "test-utils")]
-use enclavia_protocol::attestation::{SevSnpTcb, test_utils::FakeSevSnpEvidence};
+use enclavia_protocol::attestation::{SevSnpTcb, VerifiedIdentity, test_utils::FakeSevSnpEvidence};
 #[cfg(feature = "test-utils")]
 use enclavia_protocol::encode_attestation_evidence_envelope;
 use enclavia_protocol::{ClientMessage, ServerMessage, perform_cbor_handshake_as_responder};
@@ -514,6 +514,12 @@ async fn fake_sev_snp_identity_get_request_succeeds() {
         .await
         .expect("request through tunnel");
 
+    match &client.verification_bundle().identity {
+        VerifiedIdentity::SevSnp {
+            measurement: got, ..
+        } => assert_eq!(got, &vec![0x71; 48]),
+        other => panic!("expected SEV-SNP verification bundle, got {other:?}"),
+    }
     assert_eq!(response.status(), 200);
     assert_eq!(response.bytes(), b"ok");
 }

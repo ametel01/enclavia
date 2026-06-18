@@ -6,7 +6,7 @@ Additional context: `/Users/alexmetelli/source/sev-snp-enclavia-brainstorm/READM
 
 ## Status
 
-Current status: Step 9 complete; Step 10 is next.
+Current status: Step 10 complete; SEV-SNP feasibility implementation plan is complete and ready for product feasibility follow-up.
 
 ## Step Checklist
 
@@ -20,9 +20,40 @@ Current status: Step 9 complete; Step 10 is next.
 - [x] Step 7: Spike Real SEV-SNP Report Verification
 - [x] Step 8: Add SEV-SNP Guest Attestation Provider
 - [x] Step 9: Document and Script Real Hardware Bring-Up
-- [ ] Step 10: Build the Minimal Runtime Prototype
+- [x] Step 10: Build the Minimal Runtime Prototype
 
 ## Update Log
+
+### 2026-06-19 - Step 10: Build the Minimal Runtime Prototype
+
+Completed:
+- Added runtime attestation backend selection to `enclavia-server` through `ENCLAVIA_ATTESTATION_BACKEND`, defaulting to Nitro compatibility.
+- Added `sev-snp` runtime mode that returns typed SEV-SNP evidence in the existing attestation envelope while preserving raw Nitro bytes for the default path.
+- Added a `fake-sev-snp` test/demo backend behind `test-utils` for local Noise/envelope/tunnel exercises without `/dev/sev-guest`.
+- Updated the SDK to verify production SEV-SNP evidence with `SevSnpVerifier` and retain a `VerificationBundle` containing typed evidence plus parsed verified identity fields.
+- Extended the fake SEV-SNP SDK tunnel test to inspect the verification bundle after a successful request.
+- Added `docs/sev-snp-minimal-runtime-prototype.md` with the minimal workload, guest server, host router, client verification, request, and failure-boundary flow.
+- Updated `enclavia-server/README.md` with the runtime backend selector.
+
+Validation:
+- `rustfmt --edition 2024 --config skip_children=true enclavia-server/src/attestation.rs enclavia-server/src/main.rs enclavia/src/client.rs enclavia/src/lib.rs enclavia/tests/upgrade.rs`: passed.
+- `cargo test -p enclavia-protocol`: passed, 103 tests, 1 ignored fixture test.
+- `cargo test -p enclavia --features test-utils --tests`: passed, 6 integration tests.
+- `cargo check -p enclavia`: passed.
+- `cargo check -p enclavia --features test-utils`: passed.
+- `cargo metadata --no-deps --format-version 1`: passed.
+- `git diff --check`: passed.
+- `cargo test -p enclavia-server --features test-utils --no-run`: blocked on this macOS host by the existing transitive `vsock` crate failure.
+- `cargo check -p enclavia-server --features test-utils --target x86_64-unknown-linux-gnu`: blocked because this local shell lacks `x86_64-linux-gnu-gcc` for transitive `ring` build scripts.
+- The real SEV-SNP runtime prototype was not run because this machine is not an SEV-SNP guest with `/dev/sev-guest` and the host router is outside this repository.
+- Full plan gates remain blocked in this local shell because `nix` is not installed and direct macOS workspace/synchronizer builds fail on Linux-only vsock dependencies, as recorded in earlier steps.
+
+Commit:
+- Step 9 commit: `6e4162e docs: add sev-snp hardware bring-up guide`.
+- This step is committed as `feat(runtime): demonstrate minimal sev-snp tunnel`.
+
+Next step:
+- Use the hardware bring-up and minimal runtime prototype docs for the product feasibility follow-up: run on a real SEV-SNP host, capture the verification bundle output, then decide how to package the host router/control-plane integration.
 
 ### 2026-06-19 - Step 9: Document and Script Real Hardware Bring-Up
 

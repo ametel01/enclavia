@@ -6,6 +6,7 @@ use enclavia_protocol::attestation::{
     AttestationBinding, Evidence, NITRO_NSM_HANDSHAKE_BINDING_DOMAIN,
     SEV_SNP_SESSION_BINDING_DOMAIN, sev_snp_session_report_data,
 };
+use enclavia_protocol::encode_attestation_evidence_envelope;
 
 /// RAII guard that ensures `nsm_exit(fd)` is called when dropped.
 struct NsmGuard(i32);
@@ -38,6 +39,12 @@ pub trait AttestationProvider {
 /// Errors while producing local attestation evidence.
 #[derive(Debug, thiserror::Error)]
 pub enum AttestationProviderError {
+    /// Runtime attestation backend selection is invalid for this build.
+    #[error("attestation provider configuration failed: {0}")]
+    Configuration(String),
+    /// The evidence envelope could not be encoded for the wire.
+    #[error("attestation evidence envelope encoding failed: {0}")]
+    Encoding(String),
     /// The caller passed a binding domain that this provider does not support.
     #[error("attestation binding domain `{actual}` does not match expected `{expected}`")]
     WrongBindingDomain { actual: String, expected: String },
@@ -48,6 +55,65 @@ pub enum AttestationProviderError {
     #[cfg(feature = "sev-snp")]
     #[error("SEV-SNP guest attestation failed: {0}")]
     SevSnp(String),
+}
+
+/// Server attestation backend selected for runtime `RequestAttestation`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RuntimeAttestationBackend {
+    /// Existing compatibility mode: return raw Nitro NSM bytes.
+    Nitro,
+    /// Return a versioned evidence envelope with real `/dev/sev-guest` output.
+    #[cfg(feature = "sev-snp")]
+    SevSnp,
+    /// Return a versioned evidence envelope with deterministic fake SEV-SNP
+    /// evidence for local demo/test runs.
+    #[cfg(any(test, feature = "test-utils"))]
+    FakeSevSnp { measurement: Vec<u8> },
+}
+
+impl RuntimeAttestationBackend {
+    /// Parse the backend name used by `ENCLAVIA_ATTESTATION_BACKEND`.
+    pub fn parse(name: &str) -> Result<Self, AttestationProviderError> {
+        match name {
+            "nitro" => Ok(Self::Nitro),
+            #[cfg(feature = "sev-snp")]
+            "sev-snp" => Ok(Self::SevSnp),
+            #[cfg(not(feature = "sev-snp"))]
+            "sev-snp" => Err(AttestationProviderError::Configuration(
+                "`sev-snp` backend requires building enclavia-server with --features sev-snp"
+                    .into(),
+            )),
+            #[cfg(any(test, feature = "test-utils"))]
+            "fake-sev-snp" => Ok(Self::FakeSevSnp {
+                measurement: fake_sev_snp_measurement_from_env()?,
+            }),
+            #[cfg(not(any(test, feature = "test-utils")))]
+            "fake-sev-snp" => Err(AttestationProviderError::Configuration(
+                "`fake-sev-snp` backend requires --features test-utils".into(),
+            )),
+            other => Err(AttestationProviderError::Configuration(format!(
+                "unknown backend `{other}`; expected nitro, sev-snp, or fake-sev-snp"
+            ))),
+        }
+    }
+
+    /// Parse `ENCLAVIA_ATTESTATION_BACKEND`, defaulting to Nitro compatibility.
+    pub fn from_env() -> Result<Self, AttestationProviderError> {
+        let value =
+            std::env::var("ENCLAVIA_ATTESTATION_BACKEND").unwrap_or_else(|_| "nitro".to_string());
+        Self::parse(value.as_str())
+    }
+
+    /// Stable label for logs and docs.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Nitro => "nitro",
+            #[cfg(feature = "sev-snp")]
+            Self::SevSnp => "sev-snp",
+            #[cfg(any(test, feature = "test-utils"))]
+            Self::FakeSevSnp { .. } => "fake-sev-snp",
+        }
+    }
 }
 
 /// Production Nitro provider backed by `/dev/nsm`.
@@ -170,16 +236,110 @@ pub fn get_attestation_with_data(
     handshake_hash: &[u8],
     user_data: &[u8],
 ) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    get_attestation_for_backend(&RuntimeAttestationBackend::Nitro, handshake_hash, user_data)
+        .map_err(Into::into)
+}
+
+/// Build the runtime attestation response payload for the selected backend.
+///
+/// Nitro intentionally preserves the legacy wire shape by returning raw NSM
+/// document bytes. SEV-SNP backends return the versioned evidence envelope
+/// already understood by the SDK.
+pub fn get_attestation_for_backend(
+    backend: &RuntimeAttestationBackend,
+    handshake_hash: &[u8],
+    user_data: &[u8],
+) -> Result<Vec<u8>, AttestationProviderError> {
+    match backend {
+        RuntimeAttestationBackend::Nitro => {
+            get_nitro_attestation_with_data(handshake_hash, user_data)
+        }
+        #[cfg(feature = "sev-snp")]
+        RuntimeAttestationBackend::SevSnp => {
+            get_sev_snp_attestation_with_data(handshake_hash, user_data)
+        }
+        #[cfg(any(test, feature = "test-utils"))]
+        RuntimeAttestationBackend::FakeSevSnp { measurement } => {
+            get_fake_sev_snp_attestation_with_data(measurement.clone(), handshake_hash, user_data)
+        }
+    }
+}
+
+fn get_nitro_attestation_with_data(
+    handshake_hash: &[u8],
+    user_data: &[u8],
+) -> Result<Vec<u8>, AttestationProviderError> {
     let binding = AttestationBinding::new(NITRO_NSM_HANDSHAKE_BINDING_DOMAIN, handshake_hash);
     match NitroNsmProvider.evidence(AttestationRequest {
         binding: &binding,
         user_data,
     })? {
         Evidence::NitroNsm { document } => Ok(document),
-        Evidence::SevSnp { .. } => Err(Box::new(std::io::Error::other(
-            "Nitro provider returned SEV-SNP evidence",
-        ))),
+        Evidence::SevSnp { .. } => Err(AttestationProviderError::Nitro(
+            "Nitro provider returned SEV-SNP evidence".into(),
+        )),
     }
+}
+
+#[cfg(all(feature = "sev-snp", target_os = "linux"))]
+fn get_sev_snp_attestation_with_data(
+    handshake_hash: &[u8],
+    user_data: &[u8],
+) -> Result<Vec<u8>, AttestationProviderError> {
+    let binding = AttestationBinding::new(SEV_SNP_SESSION_BINDING_DOMAIN, handshake_hash);
+    let evidence = SevSnpGuestProvider::new().evidence(AttestationRequest {
+        binding: &binding,
+        user_data,
+    })?;
+    encode_runtime_evidence(evidence)
+}
+
+#[cfg(all(feature = "sev-snp", not(target_os = "linux")))]
+fn get_sev_snp_attestation_with_data(
+    _handshake_hash: &[u8],
+    _user_data: &[u8],
+) -> Result<Vec<u8>, AttestationProviderError> {
+    Err(AttestationProviderError::SevSnp(
+        "`sev-snp` backend requires a Linux SEV-SNP guest with /dev/sev-guest".into(),
+    ))
+}
+
+#[cfg(any(test, feature = "test-utils"))]
+fn get_fake_sev_snp_attestation_with_data(
+    measurement: Vec<u8>,
+    handshake_hash: &[u8],
+    user_data: &[u8],
+) -> Result<Vec<u8>, AttestationProviderError> {
+    let binding = AttestationBinding::new(SEV_SNP_SESSION_BINDING_DOMAIN, handshake_hash);
+    let evidence = FakeSevSnpProvider::new(measurement).evidence(AttestationRequest {
+        binding: &binding,
+        user_data,
+    })?;
+    encode_runtime_evidence(evidence)
+}
+
+fn encode_runtime_evidence(evidence: Evidence) -> Result<Vec<u8>, AttestationProviderError> {
+    encode_attestation_evidence_envelope(evidence)
+        .map_err(|e| AttestationProviderError::Encoding(e.to_string()))
+}
+
+#[cfg(any(test, feature = "test-utils"))]
+fn fake_sev_snp_measurement_from_env() -> Result<Vec<u8>, AttestationProviderError> {
+    let value =
+        std::env::var("ENCLAVIA_FAKE_SEV_SNP_MEASUREMENT_HEX").unwrap_or_else(|_| "42".repeat(48));
+    let value = value.strip_prefix("0x").unwrap_or(&value);
+    let measurement = hex::decode(value).map_err(|e| {
+        AttestationProviderError::Configuration(format!(
+            "ENCLAVIA_FAKE_SEV_SNP_MEASUREMENT_HEX is not valid hex: {e}"
+        ))
+    })?;
+    if measurement.len() != 48 {
+        return Err(AttestationProviderError::Configuration(format!(
+            "ENCLAVIA_FAKE_SEV_SNP_MEASUREMENT_HEX must decode to 48 bytes, got {}",
+            measurement.len()
+        )));
+    }
+    Ok(measurement)
 }
 
 fn request_nsm_attestation(
@@ -364,6 +524,39 @@ mod tests {
             .expect("verify fake evidence");
 
         assert!(matches!(verified, VerifiedIdentity::SevSnp { .. }));
+    }
+
+    #[test]
+    fn fake_sev_snp_runtime_backend_returns_evidence_envelope() {
+        let measurement = vec![0x61; 48];
+        let backend = RuntimeAttestationBackend::FakeSevSnp {
+            measurement: measurement.clone(),
+        };
+        let bytes =
+            get_attestation_for_backend(&backend, &hh(), &[0x10; 32]).expect("fake evidence");
+        let evidence = enclavia_protocol::decode_attestation_evidence_envelope(&bytes)
+            .expect("decode envelope")
+            .expect("typed evidence");
+        let expected = enclavia_protocol::attestation::test_utils::FakeSevSnpEvidence::for_session(
+            measurement,
+            &hh(),
+        )
+        .expected_identity();
+        FakeSevSnpVerifier::debug()
+            .verify(
+                &evidence,
+                &expected,
+                &AttestationBinding::new(SEV_SNP_SESSION_BINDING_DOMAIN, hh()),
+            )
+            .expect("fake runtime evidence verifies");
+    }
+
+    #[test]
+    fn runtime_backend_parses_nitro_name() {
+        assert_eq!(
+            RuntimeAttestationBackend::parse("nitro").unwrap(),
+            RuntimeAttestationBackend::Nitro
+        );
     }
 
     #[cfg(all(feature = "sev-snp", target_os = "linux"))]
