@@ -4,7 +4,7 @@
 
 use std::io::{IsTerminal, Read, Write};
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 
 use enclavia_cli::api::{ApiClient, EnclaveSummary};
 use enclavia_cli::commands::{auth, enclave as enclave_cmds, push, reproduce, secrets, upgrade};
@@ -63,7 +63,7 @@ enum Command {
     /// Manage enclaves
     Enclave {
         #[command(subcommand)]
-        cmd: EnclaveCmd,
+        cmd: Box<EnclaveCmd>,
     },
     /// Push a local Docker image into the registry repo for one of your
     /// enclaves. Each enclave owns its own repo (`<your-handle>/<uuid>`),
@@ -134,94 +134,7 @@ enum EnclaveCmd {
     /// repo at `<your-handle>/<enclave-uuid>`; push to it with
     /// `enclavia push <local-image> <enclave-id-prefix>` to start the
     /// build.
-    Create {
-        /// Instance type (small, medium, large)
-        #[arg(long, default_value = "small")]
-        instance_type: InstanceTypeArg,
-        /// Port the container listens on inside the enclave. The proxy
-        /// forwards plaintext HTTP to localhost:<port>.
-        #[arg(long)]
-        container_port: Option<u16>,
-        /// Persistent encrypted storage size in bytes. Minimum 134217728
-        /// (128 MiB); typical 268435456 (256 MiB). Omit or set to 0 to
-        /// provision the enclave without storage.
-        #[arg(long)]
-        storage_size_bytes: Option<u64>,
-        /// Optional freeform display name (max 64 chars). Shown in the
-        /// dashboard header and `enclavia enclave list`. Empty / omitted
-        /// gets an auto-generated `<adjective>-<animal>-<NNN>` name.
-        #[arg(long)]
-        name: Option<String>,
-        /// Registry visibility for anonymous pulls: `private` (default)
-        /// or `public`. Public lets anyone pull the enclave's image
-        /// without auth. Owner pulls/pushes are governed by ownership.
-        #[arg(long)]
-        visibility: Option<String>,
-        /// Allow outbound traffic to `HOST:PORT[/PROTO]`. Repeatable.
-        /// HOST is an IPv4 literal, an IPv4 CIDR (e.g. `10.0.0.0/8`),
-        /// or a hostname. PROTO defaults to `tcp`. Without any of the
-        /// egress flags the enclave denies all outbound traffic.
-        /// Mutually exclusive with `--egress-config`.
-        #[arg(long = "egress-allow", value_name = "HOST:PORT[/PROTO]")]
-        egress_allow: Vec<String>,
-        /// DNS resolver IPv4 address used by the in-enclave validating
-        /// resolver to resolve hostname allowlist entries. Repeatable.
-        /// Mutually exclusive with `--egress-config`.
-        #[arg(long = "egress-resolver", value_name = "IPV4")]
-        egress_resolver: Vec<String>,
-        /// Path to a pre-written egress allowlist JSON document.
-        /// Mutually exclusive with `--egress-allow` /
-        /// `--egress-resolver`.
-        #[arg(long = "egress-config", value_name = "PATH")]
-        egress_config: Option<std::path::PathBuf>,
-        /// Mark this enclave as upgradable (#47). The backend mints an
-        /// ECDSA P-256 control keypair, bakes the public half into every
-        /// EIF for this enclave, and accepts staged v2+ pushes against
-        /// it. Without this flag the enclave is non-upgradable: it has
-        /// a single genesis push, no control pubkey is baked in, and
-        /// the in-enclave server refuses every signed control command.
-        /// Immutable post-create.
-        #[arg(long)]
-        upgradable: bool,
-        /// Optional expected TEE identity policy backend. Omit to keep
-        /// current hosted Nitro behavior unchanged.
-        #[arg(long = "tee", value_name = "BACKEND")]
-        tee: Option<TeeBackendArg>,
-        /// Expected Nitro PCR0 as hex. Requires --tee nitro; if any
-        /// Nitro PCR is supplied, all PCR0/PCR1/PCR2 values are required.
-        #[arg(long = "nitro-pcr0", value_name = "HEX")]
-        nitro_pcr0: Option<String>,
-        /// Expected Nitro PCR1 as hex. Requires --tee nitro.
-        #[arg(long = "nitro-pcr1", value_name = "HEX")]
-        nitro_pcr1: Option<String>,
-        /// Expected Nitro PCR2 as hex. Requires --tee nitro.
-        #[arg(long = "nitro-pcr2", value_name = "HEX")]
-        nitro_pcr2: Option<String>,
-        /// Expected SEV-SNP launch measurement as 48-byte hex.
-        #[arg(long = "sev-snp-measurement", value_name = "HEX")]
-        sev_snp_measurement: Option<String>,
-        /// Expected SEV-SNP guest policy as decimal or 0x-prefixed hex.
-        #[arg(long = "sev-snp-guest-policy", value_name = "U64_OR_HEX")]
-        sev_snp_guest_policy: Option<String>,
-        /// Minimum acceptable SEV-SNP boot-loader TCB component.
-        #[arg(long = "sev-snp-min-boot-loader", value_name = "U8")]
-        sev_snp_min_boot_loader: Option<u8>,
-        /// Minimum acceptable SEV-SNP TEE TCB component.
-        #[arg(long = "sev-snp-min-tee", value_name = "U8")]
-        sev_snp_min_tee: Option<u8>,
-        /// Minimum acceptable SEV-SNP firmware TCB component.
-        #[arg(long = "sev-snp-min-snp", value_name = "U8")]
-        sev_snp_min_snp: Option<u8>,
-        /// Minimum acceptable SEV-SNP microcode TCB component.
-        #[arg(long = "sev-snp-min-microcode", value_name = "U8")]
-        sev_snp_min_microcode: Option<u8>,
-        /// Optional expected SEV-SNP ID key digest as 48-byte hex.
-        #[arg(long = "sev-snp-id-key-digest", value_name = "HEX")]
-        sev_snp_id_key_digest: Option<String>,
-        /// Optional expected SEV-SNP author key digest as 48-byte hex.
-        #[arg(long = "sev-snp-author-key-digest", value_name = "HEX")]
-        sev_snp_author_key_digest: Option<String>,
-    },
+    Create(Box<CreateEnclaveArgs>),
     /// List your enclaves
     List {
         /// Include enclaves that were destroyed more than 30 minutes ago
@@ -257,6 +170,96 @@ enum EnclaveCmd {
         /// Enclave ID
         id: String,
     },
+}
+
+#[derive(Args)]
+struct CreateEnclaveArgs {
+    /// Instance type (small, medium, large)
+    #[arg(long, default_value = "small")]
+    instance_type: InstanceTypeArg,
+    /// Port the container listens on inside the enclave. The proxy
+    /// forwards plaintext HTTP to localhost:<port>.
+    #[arg(long)]
+    container_port: Option<u16>,
+    /// Persistent encrypted storage size in bytes. Minimum 134217728
+    /// (128 MiB); typical 268435456 (256 MiB). Omit or set to 0 to
+    /// provision the enclave without storage.
+    #[arg(long)]
+    storage_size_bytes: Option<u64>,
+    /// Optional freeform display name (max 64 chars). Shown in the
+    /// dashboard header and `enclavia enclave list`. Empty / omitted
+    /// gets an auto-generated `<adjective>-<animal>-<NNN>` name.
+    #[arg(long)]
+    name: Option<String>,
+    /// Registry visibility for anonymous pulls: `private` (default)
+    /// or `public`. Public lets anyone pull the enclave's image
+    /// without auth. Owner pulls/pushes are governed by ownership.
+    #[arg(long)]
+    visibility: Option<String>,
+    /// Allow outbound traffic to `HOST:PORT[/PROTO]`. Repeatable.
+    /// HOST is an IPv4 literal, an IPv4 CIDR (e.g. `10.0.0.0/8`),
+    /// or a hostname. PROTO defaults to `tcp`. Without any of the
+    /// egress flags the enclave denies all outbound traffic.
+    /// Mutually exclusive with `--egress-config`.
+    #[arg(long = "egress-allow", value_name = "HOST:PORT[/PROTO]")]
+    egress_allow: Vec<String>,
+    /// DNS resolver IPv4 address used by the in-enclave validating
+    /// resolver to resolve hostname allowlist entries. Repeatable.
+    /// Mutually exclusive with `--egress-config`.
+    #[arg(long = "egress-resolver", value_name = "IPV4")]
+    egress_resolver: Vec<String>,
+    /// Path to a pre-written egress allowlist JSON document.
+    /// Mutually exclusive with `--egress-allow` /
+    /// `--egress-resolver`.
+    #[arg(long = "egress-config", value_name = "PATH")]
+    egress_config: Option<std::path::PathBuf>,
+    /// Mark this enclave as upgradable (#47). The backend mints an
+    /// ECDSA P-256 control keypair, bakes the public half into every
+    /// EIF for this enclave, and accepts staged v2+ pushes against
+    /// it. Without this flag the enclave is non-upgradable: it has
+    /// a single genesis push, no control pubkey is baked in, and
+    /// the in-enclave server refuses every signed control command.
+    /// Immutable post-create.
+    #[arg(long)]
+    upgradable: bool,
+    /// Optional expected TEE identity policy backend. Omit to keep
+    /// current hosted Nitro behavior unchanged.
+    #[arg(long = "tee", value_name = "BACKEND")]
+    tee: Option<TeeBackendArg>,
+    /// Expected Nitro PCR0 as hex. Requires --tee nitro; if any
+    /// Nitro PCR is supplied, all PCR0/PCR1/PCR2 values are required.
+    #[arg(long = "nitro-pcr0", value_name = "HEX")]
+    nitro_pcr0: Option<String>,
+    /// Expected Nitro PCR1 as hex. Requires --tee nitro.
+    #[arg(long = "nitro-pcr1", value_name = "HEX")]
+    nitro_pcr1: Option<String>,
+    /// Expected Nitro PCR2 as hex. Requires --tee nitro.
+    #[arg(long = "nitro-pcr2", value_name = "HEX")]
+    nitro_pcr2: Option<String>,
+    /// Expected SEV-SNP launch measurement as 48-byte hex.
+    #[arg(long = "sev-snp-measurement", value_name = "HEX")]
+    sev_snp_measurement: Option<String>,
+    /// Expected SEV-SNP guest policy as decimal or 0x-prefixed hex.
+    #[arg(long = "sev-snp-guest-policy", value_name = "U64_OR_HEX")]
+    sev_snp_guest_policy: Option<String>,
+    /// Minimum acceptable SEV-SNP boot-loader TCB component.
+    #[arg(long = "sev-snp-min-boot-loader", value_name = "U8")]
+    sev_snp_min_boot_loader: Option<u8>,
+    /// Minimum acceptable SEV-SNP TEE TCB component.
+    #[arg(long = "sev-snp-min-tee", value_name = "U8")]
+    sev_snp_min_tee: Option<u8>,
+    /// Minimum acceptable SEV-SNP firmware TCB component.
+    #[arg(long = "sev-snp-min-snp", value_name = "U8")]
+    sev_snp_min_snp: Option<u8>,
+    /// Minimum acceptable SEV-SNP microcode TCB component.
+    #[arg(long = "sev-snp-min-microcode", value_name = "U8")]
+    sev_snp_min_microcode: Option<u8>,
+    /// Optional expected SEV-SNP ID key digest as 48-byte hex.
+    #[arg(long = "sev-snp-id-key-digest", value_name = "HEX")]
+    sev_snp_id_key_digest: Option<String>,
+    /// Optional expected SEV-SNP author key digest as 48-byte hex.
+    #[arg(long = "sev-snp-author-key-digest", value_name = "HEX")]
+    sev_snp_author_key_digest: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -364,7 +367,7 @@ async fn main() {
         Command::Auth { cmd } => match cmd {
             AuthCmd::Login => run_login().await,
         },
-        Command::Enclave { cmd } => run_enclave(cmd).await,
+        Command::Enclave { cmd } => run_enclave(*cmd).await,
         Command::Push {
             local_image,
             enclave_id,
@@ -403,29 +406,30 @@ async fn run_login() -> Result<(), CliError> {
 
 async fn run_enclave(cmd: EnclaveCmd) -> Result<(), CliError> {
     match cmd {
-        EnclaveCmd::Create {
-            instance_type,
-            container_port,
-            storage_size_bytes,
-            name,
-            visibility,
-            egress_allow,
-            egress_resolver,
-            egress_config,
-            upgradable,
-            tee,
-            nitro_pcr0,
-            nitro_pcr1,
-            nitro_pcr2,
-            sev_snp_measurement,
-            sev_snp_guest_policy,
-            sev_snp_min_boot_loader,
-            sev_snp_min_tee,
-            sev_snp_min_snp,
-            sev_snp_min_microcode,
-            sev_snp_id_key_digest,
-            sev_snp_author_key_digest,
-        } => {
+        EnclaveCmd::Create(args) => {
+            let CreateEnclaveArgs {
+                instance_type,
+                container_port,
+                storage_size_bytes,
+                name,
+                visibility,
+                egress_allow,
+                egress_resolver,
+                egress_config,
+                upgradable,
+                tee,
+                nitro_pcr0,
+                nitro_pcr1,
+                nitro_pcr2,
+                sev_snp_measurement,
+                sev_snp_guest_policy,
+                sev_snp_min_boot_loader,
+                sev_snp_min_tee,
+                sev_snp_min_snp,
+                sev_snp_min_microcode,
+                sev_snp_id_key_digest,
+                sev_snp_author_key_digest,
+            } = *args;
             // Validate the egress allowlist BEFORE constructing the API
             // client. The validator is purely local (parses --egress-allow
             // / --egress-config, runs the same checks the daemon would

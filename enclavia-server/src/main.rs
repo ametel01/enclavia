@@ -53,6 +53,16 @@ enum ChannelKind {
     Control,
 }
 
+#[derive(Clone)]
+struct AcceptLoopContext {
+    container_addr: String,
+    semaphore: Arc<Semaphore>,
+    control_pubkey: Option<Arc<VerifyingKey>>,
+    nonce: ControlNonce,
+    crypto_bin: Arc<String>,
+    attestation_backend: Arc<attestation::RuntimeAttestationBackend>,
+}
+
 /// CID 2 is VMADDR_CID_HOST per the Linux vsock contract. Same value in
 /// real Nitro and QEMU debug mode.
 const VSOCK_HOST_CID: u32 = 2;
@@ -920,22 +930,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let public_task = tokio::spawn(accept_loop(
         public_listener,
         ChannelKind::Public,
-        container_addr.clone(),
-        semaphore,
-        control_pubkey.clone(),
-        Arc::clone(&nonce),
-        Arc::clone(&crypto_bin),
-        Arc::clone(&attestation_backend),
+        AcceptLoopContext {
+            container_addr: container_addr.clone(),
+            semaphore,
+            control_pubkey: control_pubkey.clone(),
+            nonce: Arc::clone(&nonce),
+            crypto_bin: Arc::clone(&crypto_bin),
+            attestation_backend: Arc::clone(&attestation_backend),
+        },
     ));
     let control_task = tokio::spawn(accept_loop(
         control_listener,
         ChannelKind::Control,
-        container_addr,
-        control_semaphore,
-        control_pubkey,
-        nonce,
-        crypto_bin,
-        attestation_backend,
+        AcceptLoopContext {
+            container_addr,
+            semaphore: control_semaphore,
+            control_pubkey,
+            nonce,
+            crypto_bin,
+            attestation_backend,
+        },
     ));
 
     // Both loops run forever; if either task exits the server is in an
@@ -946,25 +960,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-async fn accept_loop(
-    mut listener: VsockListener,
-    kind: ChannelKind,
-    container_addr: String,
-    semaphore: Arc<Semaphore>,
-    control_pubkey: Option<Arc<VerifyingKey>>,
-    nonce: ControlNonce,
-    crypto_bin: Arc<String>,
-    attestation_backend: Arc<attestation::RuntimeAttestationBackend>,
-) {
+async fn accept_loop(mut listener: VsockListener, kind: ChannelKind, context: AcceptLoopContext) {
     loop {
         match listener.accept().await {
             Ok((stream, _)) => {
-                let addr = container_addr.clone();
-                let sem = Arc::clone(&semaphore);
-                let pubkey = control_pubkey.clone();
-                let nonce = Arc::clone(&nonce);
-                let crypto = Arc::clone(&crypto_bin);
-                let attestation_backend = Arc::clone(&attestation_backend);
+                let addr = context.container_addr.clone();
+                let sem = Arc::clone(&context.semaphore);
+                let pubkey = context.control_pubkey.clone();
+                let nonce = Arc::clone(&context.nonce);
+                let crypto = Arc::clone(&context.crypto_bin);
+                let attestation_backend = Arc::clone(&context.attestation_backend);
                 tokio::spawn(async move {
                     let _permit = match sem.acquire_owned().await {
                         Ok(p) => p,

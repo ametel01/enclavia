@@ -1,11 +1,19 @@
+#[cfg(any(feature = "sev-snp", test, feature = "test-utils"))]
+use enclavia_protocol::attestation::SEV_SNP_SESSION_BINDING_DOMAIN;
 #[cfg(feature = "sev-snp")]
 use enclavia_protocol::attestation::SevSnpCertChain;
 #[cfg(any(test, feature = "test-utils"))]
 use enclavia_protocol::attestation::SevSnpTcb;
+#[cfg(any(all(feature = "sev-snp", target_os = "linux"), test))]
+use enclavia_protocol::attestation::sev_snp_session_report_data;
 use enclavia_protocol::attestation::{
     AttestationBinding, Evidence, NITRO_NSM_HANDSHAKE_BINDING_DOMAIN,
-    SEV_SNP_SESSION_BINDING_DOMAIN, sev_snp_session_report_data,
 };
+#[cfg(any(
+    all(feature = "sev-snp", target_os = "linux"),
+    test,
+    feature = "test-utils"
+))]
 use enclavia_protocol::encode_attestation_evidence_envelope;
 
 /// RAII guard that ensures `nsm_exit(fd)` is called when dropped.
@@ -43,6 +51,11 @@ pub enum AttestationProviderError {
     #[error("attestation provider configuration failed: {0}")]
     Configuration(String),
     /// The evidence envelope could not be encoded for the wire.
+    #[cfg(any(
+        all(feature = "sev-snp", target_os = "linux"),
+        test,
+        feature = "test-utils"
+    ))]
     #[error("attestation evidence envelope encoding failed: {0}")]
     Encoding(String),
     /// The caller passed a binding domain that this provider does not support.
@@ -155,14 +168,6 @@ impl SevSnpGuestProvider {
     /// Build a provider using SNP guest message version 1 and VMPL 1.
     pub fn new() -> Self {
         Self::default()
-    }
-
-    /// Build a provider with explicit kernel/firmware request knobs.
-    pub fn with_request_options(message_version: Option<u32>, vmpl: Option<u32>) -> Self {
-        Self {
-            message_version,
-            vmpl,
-        }
     }
 }
 
@@ -318,6 +323,11 @@ fn get_fake_sev_snp_attestation_with_data(
     encode_runtime_evidence(evidence)
 }
 
+#[cfg(any(
+    all(feature = "sev-snp", target_os = "linux"),
+    test,
+    feature = "test-utils"
+))]
 fn encode_runtime_evidence(evidence: Evidence) -> Result<Vec<u8>, AttestationProviderError> {
     encode_attestation_evidence_envelope(evidence)
         .map_err(|e| AttestationProviderError::Encoding(e.to_string()))
@@ -394,6 +404,7 @@ fn ensure_binding_domain(
 }
 
 /// Canonical SEV-SNP `REPORT_DATA` request bytes for local attestation.
+#[cfg(any(all(feature = "sev-snp", target_os = "linux"), test))]
 pub fn sev_snp_report_data_for_binding(
     binding: &AttestationBinding,
 ) -> Result<[u8; 64], AttestationProviderError> {

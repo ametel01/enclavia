@@ -1915,16 +1915,23 @@ mod tests {
 
     #[test]
     fn real_sev_snp_verifier_rejects_bad_certificate_chain() {
-        let mut report = SevSnpAttestationReport::default();
-        report.version = 2;
-        report.chip_id[0] = 1;
-        report.report_data = sev_snp_session_report_data(&hh());
-        report.measurement = [0x6d; 48];
-        report.policy = 0x30000u64.into();
-        report.reported_tcb.bootloader = 2;
-        report.reported_tcb.tee = 2;
-        report.reported_tcb.snp = 2;
-        report.reported_tcb.microcode = 2;
+        let mut chip_id = [0u8; 64];
+        chip_id[0] = 1;
+        let report = SevSnpAttestationReport {
+            version: 2,
+            chip_id,
+            report_data: sev_snp_session_report_data(&hh()),
+            measurement: [0x6d; 48],
+            policy: 0x30000u64.into(),
+            reported_tcb: sev::firmware::host::TcbVersion {
+                fmc: None,
+                bootloader: 2,
+                tee: 2,
+                snp: 2,
+                microcode: 2,
+            },
+            ..Default::default()
+        };
         let report = report.to_bytes().expect("encode synthetic report");
 
         let err = SevSnpVerifier::new()
