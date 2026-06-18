@@ -86,6 +86,9 @@ impl AttestationBinding {
 /// Versioned SEV-SNP binding domain for Noise-session reports.
 pub const SEV_SNP_SESSION_BINDING_DOMAIN: &str = "enclavia/sev-snp/session/v1";
 
+/// Versioned Nitro binding domain for Noise-session NSM document nonces.
+pub const NITRO_NSM_HANDSHAKE_BINDING_DOMAIN: &str = "enclavia/nitro-nsm/handshake/v1";
+
 /// Attestation evidence bytes before verification.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -345,6 +348,184 @@ pub struct AttestedIdentity {
     pub control_pubkey: [u8; CONTROL_PUBKEY_LEN],
 }
 
+/// Verifier interface for attestation evidence backends.
+pub trait AttestationVerifier {
+    /// Verify `evidence` against an expected identity and binding policy.
+    fn verify(
+        &self,
+        evidence: &Evidence,
+        expected_identity: &ExpectedIdentity,
+        binding: &AttestationBinding,
+    ) -> Result<VerifiedIdentity, AttestationError>;
+}
+
+/// AWS Nitro NSM attestation verifier.
+///
+/// This is the compatibility backend for the existing SDK, server,
+/// synchronizer, and chain verification paths. It preserves the current
+/// production-vs-debug semantics: production validates the Nitro CA chain and
+/// COSE signature; debug/QEMU/test mode structurally decodes the NSM document.
+#[derive(Debug, Clone, Copy)]
+pub struct NitroVerifier {
+    debug_mode: bool,
+}
+
+impl NitroVerifier {
+    /// Build a Nitro verifier with the current debug-mode selection.
+    pub fn new(debug_mode: bool) -> Self {
+        Self { debug_mode }
+    }
+
+    fn verify_expected_pcrs(
+        &self,
+        attestation_data: &[u8],
+        binding: &AttestationBinding,
+        expected_pcrs: &Pcrs,
+    ) -> Result<Pcrs, AttestationError> {
+        let pcrs_hex = PcrsHex::from_pcrs(expected_pcrs);
+        let doc = parse_and_validate(attestation_data, self.debug_mode)?;
+
+        check_nitro_binding(&doc, binding)?;
+
+        validate_expected_pcrs(&doc, &pcrs_hex)
+            .map_err(|e| AttestationError::Validation(e.to_string()))?;
+
+        Ok(expected_pcrs.clone())
+    }
+
+    fn verify_control_nonce(
+        &self,
+        attestation_data: &[u8],
+        binding: &AttestationBinding,
+        expected_pcrs: &Pcrs,
+    ) -> Result<[u8; 32], AttestationError> {
+        let pcrs_hex = PcrsHex::from_pcrs(expected_pcrs);
+        let doc = parse_and_validate(attestation_data, self.debug_mode)?;
+
+        check_nitro_binding(&doc, binding)?;
+
+        validate_expected_pcrs(&doc, &pcrs_hex)
+            .map_err(|e| AttestationError::Validation(e.to_string()))?;
+
+        let user_data = doc
+            .user_data
+            .as_ref()
+            .ok_or(AttestationError::InvalidControlNonce)?;
+        user_data
+            .as_slice()
+            .try_into()
+            .map_err(|_| AttestationError::InvalidControlNonce)
+    }
+
+    fn verify_and_extract_identity(
+        &self,
+        attestation_data: &[u8],
+        binding: &AttestationBinding,
+    ) -> Result<AttestedIdentity, AttestationError> {
+        let doc = parse_and_validate(attestation_data, self.debug_mode)?;
+
+        check_nitro_binding(&doc, binding)?;
+
+        let pcrs = pcrs_from_doc(&doc)?;
+
+        let user_data = doc
+            .user_data
+            .as_ref()
+            .ok_or(AttestationError::InvalidControlPubkey)?;
+        let control_pubkey: [u8; CONTROL_PUBKEY_LEN] = user_data
+            .as_slice()
+            .try_into()
+            .map_err(|_| AttestationError::InvalidControlPubkey)?;
+        // SEC1 uncompressed-form prefix must be 0x04. Anything else (0x02 /
+        // 0x03 compressed, or random bytes that happen to fit) is rejected
+        // here so the in-enclave verifier doesn't have to handle the
+        // compressed-form decompression path.
+        if control_pubkey[0] != 0x04 {
+            return Err(AttestationError::InvalidControlPubkey);
+        }
+
+        Ok(AttestedIdentity {
+            pcrs,
+            control_pubkey,
+        })
+    }
+
+    fn verify_expected_pcrs_set(
+        &self,
+        attestation_data: &[u8],
+        binding: &AttestationBinding,
+        expected: &[Pcrs],
+    ) -> Result<Pcrs, AttestationError> {
+        let doc = parse_and_validate(attestation_data, self.debug_mode)?;
+
+        check_nitro_binding(&doc, binding)?;
+
+        let pcrs = pcrs_from_doc(&doc)?;
+        if !expected.iter().any(|e| e == &pcrs) {
+            return Err(AttestationError::PcrsNotExpected);
+        }
+        Ok(pcrs)
+    }
+
+    fn extract_own_pcrs(attestation_data: &[u8]) -> Result<Pcrs, AttestationError> {
+        let doc = parse_and_validate(attestation_data, true)?;
+        pcrs_from_doc(&doc)
+    }
+
+    fn verify_chain_attestation(
+        &self,
+        attestation_data: &[u8],
+        payload: &[u8],
+        expected_pcrs: &Pcrs,
+    ) -> Result<(), AttestationError> {
+        let pcrs_hex = PcrsHex::from_pcrs(expected_pcrs);
+        let doc = parse_and_validate(attestation_data, self.debug_mode)?;
+
+        let user_data = doc
+            .user_data
+            .as_ref()
+            .ok_or(AttestationError::PayloadBindingMismatch)?;
+        let expected: [u8; 32] = {
+            let mut hasher = Sha256::new();
+            hasher.update(payload);
+            hasher.finalize().into()
+        };
+        if user_data.as_slice() != expected {
+            return Err(AttestationError::PayloadBindingMismatch);
+        }
+
+        validate_expected_pcrs(&doc, &pcrs_hex)
+            .map_err(|e| AttestationError::Validation(e.to_string()))?;
+
+        Ok(())
+    }
+}
+
+impl AttestationVerifier for NitroVerifier {
+    fn verify(
+        &self,
+        evidence: &Evidence,
+        expected_identity: &ExpectedIdentity,
+        binding: &AttestationBinding,
+    ) -> Result<VerifiedIdentity, AttestationError> {
+        let Evidence::NitroNsm { document } = evidence else {
+            return Err(AttestationError::Validation(
+                "attestation evidence is not Nitro NSM".into(),
+            ));
+        };
+        let ExpectedIdentity::Nitro { pcrs } = expected_identity else {
+            return Err(AttestationError::Validation(
+                "expected identity is not Nitro PCRs".into(),
+            ));
+        };
+
+        let verified_pcrs = self.verify_expected_pcrs(document, binding, pcrs)?;
+        Ok(VerifiedIdentity::Nitro {
+            pcrs: verified_pcrs,
+        })
+    }
+}
+
 /// Verify an attestation document against expected PCRs.
 ///
 /// SDK entry point. The caller has pinned the enclave's identity at
@@ -364,15 +545,10 @@ pub fn verify_against(
     expected_pcrs: &Pcrs,
     debug_mode: bool,
 ) -> Result<(), AttestationError> {
-    let pcrs_hex = PcrsHex::from_pcrs(expected_pcrs);
-    let doc = parse_and_validate(attestation_data, debug_mode)?;
-
-    check_nonce(&doc, handshake_hash)?;
-
-    validate_expected_pcrs(&doc, &pcrs_hex)
-        .map_err(|e| AttestationError::Validation(e.to_string()))?;
-
-    Ok(())
+    let binding = nitro_handshake_binding(handshake_hash);
+    NitroVerifier::new(debug_mode)
+        .verify_expected_pcrs(attestation_data, &binding, expected_pcrs)
+        .map(|_| ())
 }
 
 /// Verify a control-nonce attestation and return the attested nonce.
@@ -401,22 +577,8 @@ pub fn verify_control_nonce_attestation(
     expected_pcrs: &Pcrs,
     debug_mode: bool,
 ) -> Result<[u8; 32], AttestationError> {
-    let pcrs_hex = PcrsHex::from_pcrs(expected_pcrs);
-    let doc = parse_and_validate(attestation_data, debug_mode)?;
-
-    check_nonce(&doc, handshake_hash)?;
-
-    validate_expected_pcrs(&doc, &pcrs_hex)
-        .map_err(|e| AttestationError::Validation(e.to_string()))?;
-
-    let user_data = doc
-        .user_data
-        .as_ref()
-        .ok_or(AttestationError::InvalidControlNonce)?;
-    user_data
-        .as_slice()
-        .try_into()
-        .map_err(|_| AttestationError::InvalidControlNonce)
+    let binding = nitro_handshake_binding(handshake_hash);
+    NitroVerifier::new(debug_mode).verify_control_nonce(attestation_data, &binding, expected_pcrs)
 }
 
 /// Verify an attestation document and return the enclave identity it
@@ -442,38 +604,8 @@ pub fn verify_and_extract(
     handshake_hash: &[u8],
     debug_mode: bool,
 ) -> Result<AttestedIdentity, AttestationError> {
-    let doc = parse_and_validate(attestation_data, debug_mode)?;
-
-    check_nonce(&doc, handshake_hash)?;
-
-    let hex_pcrs = att_get_pcrs(&doc).map_err(|e| AttestationError::Validation(e.to_string()))?;
-
-    let pcrs = Pcrs {
-        pcr0: decode_pcr(&hex_pcrs.pcr_0, 0)?,
-        pcr1: decode_pcr(&hex_pcrs.pcr_1, 1)?,
-        pcr2: decode_pcr(&hex_pcrs.pcr_2, 2)?,
-    };
-
-    let user_data = doc
-        .user_data
-        .as_ref()
-        .ok_or(AttestationError::InvalidControlPubkey)?;
-    let control_pubkey: [u8; CONTROL_PUBKEY_LEN] = user_data
-        .as_slice()
-        .try_into()
-        .map_err(|_| AttestationError::InvalidControlPubkey)?;
-    // SEC1 uncompressed-form prefix must be 0x04. Anything else (0x02 /
-    // 0x03 compressed, or random bytes that happen to fit) is rejected
-    // here so the in-enclave verifier doesn't have to handle the
-    // compressed-form decompression path.
-    if control_pubkey[0] != 0x04 {
-        return Err(AttestationError::InvalidControlPubkey);
-    }
-
-    Ok(AttestedIdentity {
-        pcrs,
-        control_pubkey,
-    })
+    let binding = nitro_handshake_binding(handshake_hash);
+    NitroVerifier::new(debug_mode).verify_and_extract_identity(attestation_data, &binding)
 }
 
 /// Verify an attestation document's session binding AND that its PCRs
@@ -516,21 +648,8 @@ pub fn verify_and_extract_pcrs(
     expected: &[Pcrs],
     debug_mode: bool,
 ) -> Result<Pcrs, AttestationError> {
-    let doc = parse_and_validate(attestation_data, debug_mode)?;
-
-    check_nonce(&doc, handshake_hash)?;
-
-    let hex_pcrs = att_get_pcrs(&doc).map_err(|e| AttestationError::Validation(e.to_string()))?;
-
-    let pcrs = Pcrs {
-        pcr0: decode_pcr(&hex_pcrs.pcr_0, 0)?,
-        pcr1: decode_pcr(&hex_pcrs.pcr_1, 1)?,
-        pcr2: decode_pcr(&hex_pcrs.pcr_2, 2)?,
-    };
-    if !expected.iter().any(|e| e == &pcrs) {
-        return Err(AttestationError::PcrsNotExpected);
-    }
-    Ok(pcrs)
+    let binding = nitro_handshake_binding(handshake_hash);
+    NitroVerifier::new(debug_mode).verify_expected_pcrs_set(attestation_data, &binding, expected)
 }
 
 /// Extract PCR0/1/2 from an attestation document the caller JUST obtained from
@@ -562,18 +681,11 @@ pub fn verify_and_extract_pcrs(
 /// [`verify_and_extract`] (peer attestation) or [`verify_against`] (pinned
 /// identity) for that.
 pub fn extract_own_pcrs(attestation_data: &[u8]) -> Result<Pcrs, AttestationError> {
-    // Structural decode only: no cert chain, no signature, no nonce. The
-    // `debug_mode = true` arm of `parse_and_validate` is exactly this
-    // (decode_attestation_document), and it is correct here on BOTH QEMU and
-    // real Nitro because the caller is reading its own local device, not
-    // authenticating a remote party.
-    let doc = parse_and_validate(attestation_data, true)?;
-    let hex_pcrs = att_get_pcrs(&doc).map_err(|e| AttestationError::Validation(e.to_string()))?;
-    Ok(Pcrs {
-        pcr0: decode_pcr(&hex_pcrs.pcr_0, 0)?,
-        pcr1: decode_pcr(&hex_pcrs.pcr_1, 1)?,
-        pcr2: decode_pcr(&hex_pcrs.pcr_2, 2)?,
-    })
+    // Structural decode only: no cert chain, no signature, no nonce. The Nitro
+    // helper uses the same debug-mode parser, and it is correct here on BOTH
+    // QEMU and real Nitro because the caller is reading its own local device,
+    // not authenticating a remote party.
+    NitroVerifier::extract_own_pcrs(attestation_data)
 }
 
 /// Verify a chain-link attestation document.
@@ -609,26 +721,15 @@ pub fn verify_chain_attestation(
     expected_pcrs: &Pcrs,
     debug_mode: bool,
 ) -> Result<(), AttestationError> {
-    let pcrs_hex = PcrsHex::from_pcrs(expected_pcrs);
-    let doc = parse_and_validate(attestation_data, debug_mode)?;
+    NitroVerifier::new(debug_mode).verify_chain_attestation(
+        attestation_data,
+        payload,
+        expected_pcrs,
+    )
+}
 
-    let user_data = doc
-        .user_data
-        .as_ref()
-        .ok_or(AttestationError::PayloadBindingMismatch)?;
-    let expected: [u8; 32] = {
-        let mut hasher = Sha256::new();
-        hasher.update(payload);
-        hasher.finalize().into()
-    };
-    if user_data.as_slice() != expected {
-        return Err(AttestationError::PayloadBindingMismatch);
-    }
-
-    validate_expected_pcrs(&doc, &pcrs_hex)
-        .map_err(|e| AttestationError::Validation(e.to_string()))?;
-
-    Ok(())
+fn nitro_handshake_binding(handshake_hash: &[u8]) -> AttestationBinding {
+    AttestationBinding::new(NITRO_NSM_HANDSHAKE_BINDING_DOMAIN, handshake_hash.to_vec())
 }
 
 fn parse_and_validate(
@@ -645,10 +746,32 @@ fn parse_and_validate(
     }
 }
 
+fn check_nitro_binding(
+    doc: &AttestationDoc,
+    binding: &AttestationBinding,
+) -> Result<(), AttestationError> {
+    if binding.domain != NITRO_NSM_HANDSHAKE_BINDING_DOMAIN {
+        return Err(AttestationError::Validation(format!(
+            "attestation binding domain `{}` does not match expected `{}`",
+            binding.domain, NITRO_NSM_HANDSHAKE_BINDING_DOMAIN
+        )));
+    }
+    check_nonce(doc, &binding.material)
+}
+
 fn check_nonce(doc: &AttestationDoc, handshake_hash: &[u8]) -> Result<(), AttestationError> {
     let nonce_b64 = base64::engine::general_purpose::STANDARD.encode(handshake_hash);
     validate_expected_nonce(doc, &nonce_b64)
         .map_err(|e| AttestationError::Validation(e.to_string()))
+}
+
+fn pcrs_from_doc(doc: &AttestationDoc) -> Result<Pcrs, AttestationError> {
+    let hex_pcrs = att_get_pcrs(doc).map_err(|e| AttestationError::Validation(e.to_string()))?;
+    Ok(Pcrs {
+        pcr0: decode_pcr(&hex_pcrs.pcr_0, 0)?,
+        pcr1: decode_pcr(&hex_pcrs.pcr_1, 1)?,
+        pcr2: decode_pcr(&hex_pcrs.pcr_2, 2)?,
+    })
 }
 
 fn decode_pcr(hex_str: &str, idx: usize) -> Result<Vec<u8>, AttestationError> {
@@ -980,6 +1103,10 @@ mod tests {
         (0u8..32).collect()
     }
 
+    fn nitro_binding() -> AttestationBinding {
+        AttestationBinding::new(NITRO_NSM_HANDSHAKE_BINDING_DOMAIN, hh())
+    }
+
     fn cbor_roundtrip<T>(value: &T) -> T
     where
         T: Serialize + for<'de> Deserialize<'de> + PartialEq + std::fmt::Debug,
@@ -1051,6 +1178,119 @@ mod tests {
             id_key_digest: None,
             author_key_digest: Some(vec![0x55; 48]),
         });
+    }
+
+    #[test]
+    fn nitro_verifier_accepts_matching_evidence_and_identity() {
+        let fake = test_utils::FakeAttestation::with_seed(0x43, hh());
+        let verifier = NitroVerifier::new(true);
+
+        let verified = verifier
+            .verify(
+                &Evidence::NitroNsm {
+                    document: fake.encode(),
+                },
+                &ExpectedIdentity::Nitro {
+                    pcrs: seed_pcrs(0x43),
+                },
+                &nitro_binding(),
+            )
+            .expect("verify");
+
+        assert_eq!(
+            verified,
+            VerifiedIdentity::Nitro {
+                pcrs: seed_pcrs(0x43)
+            }
+        );
+    }
+
+    #[test]
+    fn nitro_verifier_rejects_wrong_pcrs() {
+        let fake = test_utils::FakeAttestation::with_seed(0x44, hh());
+        let verifier = NitroVerifier::new(true);
+
+        let err = verifier
+            .verify(
+                &Evidence::NitroNsm {
+                    document: fake.encode(),
+                },
+                &ExpectedIdentity::Nitro {
+                    pcrs: seed_pcrs(0x45),
+                },
+                &nitro_binding(),
+            )
+            .unwrap_err();
+
+        assert!(matches!(err, AttestationError::Validation(_)), "{err}");
+    }
+
+    #[test]
+    fn nitro_verifier_rejects_wrong_binding_domain() {
+        let fake = test_utils::FakeAttestation::with_seed(0x46, hh());
+        let verifier = NitroVerifier::new(true);
+        let wrong_binding = AttestationBinding::new(SEV_SNP_SESSION_BINDING_DOMAIN, hh());
+
+        let err = verifier
+            .verify(
+                &Evidence::NitroNsm {
+                    document: fake.encode(),
+                },
+                &ExpectedIdentity::Nitro {
+                    pcrs: seed_pcrs(0x46),
+                },
+                &wrong_binding,
+            )
+            .unwrap_err();
+
+        assert!(matches!(err, AttestationError::Validation(_)), "{err}");
+    }
+
+    #[test]
+    fn nitro_verifier_rejects_non_nitro_inputs() {
+        let verifier = NitroVerifier::new(true);
+        let tcb = SevSnpTcb {
+            boot_loader: 1,
+            tee: 1,
+            snp: 1,
+            microcode: 1,
+        };
+
+        let err = verifier
+            .verify(
+                &Evidence::SevSnp {
+                    report: vec![0; 1184],
+                    cert_chain: SevSnpCertChain {
+                        ark: Vec::new(),
+                        ask: Vec::new(),
+                        vcek: Vec::new(),
+                    },
+                },
+                &ExpectedIdentity::Nitro {
+                    pcrs: seed_pcrs(0x47),
+                },
+                &nitro_binding(),
+            )
+            .unwrap_err();
+        assert!(matches!(err, AttestationError::Validation(_)), "{err}");
+
+        let fake = test_utils::FakeAttestation::with_seed(0x47, hh());
+        let err = verifier
+            .verify(
+                &Evidence::NitroNsm {
+                    document: fake.encode(),
+                },
+                &ExpectedIdentity::SevSnp {
+                    measurement: vec![0; 48],
+                    guest_policy: 0,
+                    minimum_tcb: tcb,
+                    id_key_digest: None,
+                    author_key_digest: None,
+                },
+                &nitro_binding(),
+            )
+            .unwrap_err();
+        assert!(matches!(err, AttestationError::Validation(_)), "{err}");
     }
 
     #[test]

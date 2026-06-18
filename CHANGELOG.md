@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- Route Nitro attestation verification through the new protocol backend interface while preserving existing public verifier signatures.
+
 ### Added
 
 - Add substrate-neutral attestation model types for Nitro and SEV-SNP evidence and identity policies.

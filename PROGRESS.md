@@ -6,14 +6,14 @@ Additional context: `/Users/alexmetelli/source/sev-snp-enclavia-brainstorm/READM
 
 ## Status
 
-Current status: Step 2 complete; Step 3 is next.
+Current status: Step 3 complete; Step 4 is next.
 
 ## Step Checklist
 
 - [x] Step 0: Progress and Changelog Tracking Setup
 - [x] Step 1: Baseline Quality Gate Run and Nitro Surface Map
 - [x] Step 2: Introduce Substrate-Neutral Attestation Types
-- [ ] Step 3: Move Nitro Verification Behind the New Interface
+- [x] Step 3: Move Nitro Verification Behind the New Interface
 - [ ] Step 4: Add Fake SEV-SNP Evidence and Verifier
 - [ ] Step 5: Expose TEE Identity Selection in SDK and Demo Server Flow
 - [ ] Step 6: Add SEV-SNP Policy Input to CLI and Config Surfaces
@@ -23,6 +23,30 @@ Current status: Step 2 complete; Step 3 is next.
 - [ ] Step 10: Build the Minimal Runtime Prototype
 
 ## Update Log
+
+### 2026-06-19 - Step 3: Move Nitro Verification Behind the New Interface
+
+Completed:
+- Added the `AttestationVerifier` interface in `enclavia-protocol`.
+- Added `NitroVerifier` as the compatibility backend for existing Nitro NSM verification.
+- Routed `verify_against`, `verify_and_extract`, `verify_and_extract_pcrs`, `verify_control_nonce_attestation`, `extract_own_pcrs`, and `verify_chain_attestation` through Nitro-specific helper methods.
+- Preserved the existing public verifier function signatures and did not add new `AttestationError` variants, keeping downstream exhaustive matches source-compatible.
+- Added Nitro backend tests for matching evidence, wrong PCRs, wrong binding domain, and non-Nitro evidence or identity inputs.
+
+Validation:
+- `rustfmt --edition 2024 enclavia-protocol/src/attestation.rs`: passed.
+- `cargo test -p enclavia-protocol`: passed, 87 tests.
+- `cargo test -p enclavia-protocol --features test-utils`: passed, 87 tests.
+- `cargo check -p enclavia`: passed.
+- `cargo test -p synchronizer --features debug,client`: failed on this macOS host before testing synchronizer code because the transitive Linux-vsock crate does not compile for this target.
+- Full plan gates remain blocked in this local shell because `nix` is not installed and direct macOS workspace/synchronizer builds fail on the Linux-vsock dependency, as recorded in Step 1.
+
+Commit:
+- Step 2 commit: `83bb2d8 feat(protocol): add tee-neutral attestation model`.
+- This step is committed as `refactor(protocol): route nitro attestation through backend interface`.
+
+Next step:
+- Step 4: Add Fake SEV-SNP Evidence and Verifier.
 
 ### 2026-06-19 - Step 2: Introduce Substrate-Neutral Attestation Types
 
